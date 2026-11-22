@@ -3,58 +3,68 @@
 @tailwind utilities;
 
 :root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
-  --card-bg: rgba(255, 255, 255, 0.7);
-  --card-border: rgba(226, 232, 240, 0.8);
-  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.06);
-  --muted: #64748b;
-  --accent-saffron: #ff9933;
-  --accent-green: #138808;
-  --accent-navy: #1e3a5f;
-  --surface-elevated: rgba(255, 255, 255, 0.85);
-  --glow-saffron: rgba(255, 153, 51, 0.15);
-  --glow-green: rgba(19, 136, 8, 0.12);
+  /* Surface hierarchy - Light Theme */
+  --bg: #f8fafc;
+  --surface-1: #ffffff;
+  --surface-2: #f1f5f9;
+  --surface-3: #e2e8f0;
+  --border: #e2e8f0;
+  --border-strong: #cbd5e1;
+
+  /* Typography */
+  --fg: #0f172a;
+  --fg-muted: #64748b;
+  --fg-subtle: #94a3b8;
+
+  /* Card elevation */
+  --card-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04), 0 1px 2px -1px rgba(0, 0, 0, 0.04);
 }
 
 .dark {
-  --background: #0b0f1a;
-  --foreground: #e2e8f0;
-  --card-bg: rgba(15, 23, 42, 0.6);
-  --card-border: rgba(51, 65, 85, 0.5);
-  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.3), 0 1px 2px rgba(0, 0, 0, 0.2);
-  --muted: #94a3b8;
-  --accent-saffron: #ffaa55;
-  --accent-green: #22c55e;
-  --accent-navy: #3b82f6;
-  --surface-elevated: rgba(15, 23, 42, 0.85);
-  --glow-saffron: rgba(255, 153, 51, 0.08);
-  --glow-green: rgba(34, 197, 94, 0.06);
+  /* Surface hierarchy - Dark Theme (Institutional Navy-Charcoal) */
+  --bg: #0b0f17;
+  --surface-1: #111622;
+  --surface-2: #182030;
+  --surface-3: #202b40;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+
+  /* Typography */
+  --fg: #f8fafc;
+  --fg-muted: #94a3b8;
+  --fg-subtle: #64748b;
+
+  /* Card elevation via border rather than glow */
+  --card-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.4);
+}
+
+/* Density overrides */
+html[data-density="compact"] {
+  --space-unit: 3px;
+  font-size: 13.5px;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
+  background: var(--bg);
+  color: var(--fg);
   font-family: var(--font-geist-sans), system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Subtle mesh gradient background */
-.mesh-gradient {
-  background-image: radial-gradient(at 0% 0%, var(--glow-saffron) 0px, transparent 50%),
-    radial-gradient(at 100% 0%, var(--glow-green) 0px, transparent 50%),
-    radial-gradient(at 50% 100%, rgba(99, 102, 241, 0.06) 0px, transparent 50%);
+/* Tabular numbers for all monetary & metric displays */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-family: var(--font-geist-mono), monospace;
 }
 
-/* Glassmorphism card */
-.glass-card {
-  background: var(--card-bg);
-  border: 1px solid var(--card-border);
-  box-shadow: var(--card-shadow);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+/* High-contrast focus rings in brand saffron */
+:focus-visible {
+  outline: 2px solid #ff9933;
+  outline-offset: 2px;
 }
 
-/* Custom scrollbar */
+/* Clean minimal scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -65,132 +75,18 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.4);
-  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.3);
+  border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.6);
+  background: rgba(148, 163, 184, 0.5);
 }
 
 .dark ::-webkit-scrollbar-thumb {
-  background: rgba(71, 85, 105, 0.5);
+  background: rgba(255, 255, 255, 0.12);
 }
 
 .dark ::-webkit-scrollbar-thumb:hover {
-  background: rgba(71, 85, 105, 0.7);
-}
-
-/* Chart container animations */
-.chart-container {
-  @apply transition-all duration-300 ease-in-out;
-}
-
-.chart-container:hover {
-  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 10px 15px -3px rgba(0, 0, 0, 0.05), 0 0 0 1px
-    rgba(255, 153, 51, 0.05);
-}
-
-.dark .chart-container:hover {
-  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.2), 0 10px 15px -3px rgba(0, 0, 0, 0.2), 0 0 0 1px
-    rgba(255, 153, 51, 0.08);
-}
-
-/* Card hover effects */
-.stat-card {
-  @apply transition-all duration-300 ease-out;
-}
-
-.stat-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04);
-}
-
-.dark .stat-card:hover {
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.2);
-}
-
-/* Loading skeleton animation */
-@keyframes shimmer {
-  0% {
-    background-position: -200% 0;
-  }
-  100% {
-    background-position: 200% 0;
-  }
-}
-
-.skeleton {
-  background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
-  background-size: 200% 100%;
-  animation: shimmer 1.5s infinite;
-}
-
-.dark .skeleton {
-  background: linear-gradient(90deg, #1e293b 25%, #334155 50%, #1e293b 75%);
-  background-size: 200% 100%;
-}
-
-/* Dashboard data-source status indicator */
-@keyframes pulse-ring {
-  0% {
-    transform: scale(0.5);
-    opacity: 1;
-  }
-  100% {
-    transform: scale(2);
-    opacity: 0;
-  }
-}
-
-.pulse-dot {
-  position: relative;
-}
-
-.pulse-dot::before {
-  content: "";
-  position: absolute;
-  inset: -2px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.3;
-  animation: pulse-ring 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-}
-
-/* Recharts tooltip dark mode override */
-.dark .recharts-default-tooltip {
-  background: rgba(15, 23, 42, 0.95) !important;
-  border-color: rgba(51, 65, 85, 0.6) !important;
-  color: #e2e8f0 !important;
-}
-
-/* Number counter animation */
-@keyframes count-up {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.animate-count {
-  animation: count-up 0.5s ease-out;
-}
-
-/* Gradient text */
-.gradient-text-saffron {
-  background: linear-gradient(135deg, #ff9933, #ff6600);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-
-.dark .gradient-text-saffron {
-  background: linear-gradient(135deg, #ffaa55, #ff9933);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+  background: rgba(255, 255, 255, 0.22);
 }

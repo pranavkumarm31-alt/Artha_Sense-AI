@@ -42,6 +42,15 @@ def test_insufficient_observations_return_honest_status() -> None:
     assert result.forecasts == []
     assert "at least 24" in (result.warning or "")
 
+    cpi_values = [
+        (date(2026, index + 1, 1), f"2026-{index + 1:02d}", 3.0 + index * 0.1)
+        for index in range(10)
+    ]
+    cpi_result = generate_model_forecast(cpi_values, "cpi_inflation", "naive", 3)
+    assert cpi_result.status == "insufficient_data"
+    assert cpi_result.forecasts == []
+    assert "at least 24" in (cpi_result.warning or "")
+
 
 def test_walk_forward_validation_uses_only_prior_observations() -> None:
     history = np.asarray([float(i % 12) for i in range(36)], dtype=float)
@@ -71,6 +80,21 @@ def test_gdp_horizon_validation() -> None:
     result = generate_model_forecast(values, "gdp_real_growth", "naive", 2)
     assert result.status == "success"
     assert len(result.forecasts) == 2
+
+
+def test_cpi_forecast_runs_with_sufficient_monthly_history() -> None:
+    dates = pd.date_range("2023-01-01", periods=36, freq="MS")
+    values = [
+        (timestamp.date(), timestamp.strftime("%Y-%m"), 4.0 + (index % 5) * 0.1)
+        for index, timestamp in enumerate(dates)
+    ]
+
+    result = generate_model_forecast(values, "cpi_inflation", "naive", 3)
+
+    assert result.status == "success"
+    assert len(result.forecasts) == 3
+    assert result.metrics is not None
+    assert result.metrics.test_observations >= 3
 
 
 def test_arima_and_sarima_return_finite_forecasts() -> None:

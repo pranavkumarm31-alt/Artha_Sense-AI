@@ -240,8 +240,8 @@ def walk_forward_validation(
     horizon: int,
 ) -> tuple[ValidationMetrics | None, list[float]]:
     lag_count = min(seasonal_period, 12)
-    minimum_train = max(seasonal_period * 2, lag_count + 8)
-    if len(history) < minimum_train + 3:
+    minimum_train = 8 if seasonal_period == 4 else max(seasonal_period * 2, lag_count + 8)
+    if len(history) < minimum_train + 2:
         return None, []
 
     test_start = max(minimum_train, len(history) - min(12, max(3, len(history) // 5)))

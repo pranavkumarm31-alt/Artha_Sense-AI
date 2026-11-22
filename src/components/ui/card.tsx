@@ -1,3 +1,4 @@
+import { cn } from "@/lib/utils";
 import type { ReactNode } from "react";
 
 interface CardProps {
@@ -6,12 +7,26 @@ interface CardProps {
 }
 
 export function Card({ children, className = "" }: CardProps) {
-  return <div className={`glass-card rounded-2xl overflow-hidden ${className}`}>{children}</div>;
+  return (
+    <div
+      className={cn(
+        "rounded border border-border bg-surface-1 shadow-sm transition-all",
+        className
+      )}
+    >
+      {children}
+    </div>
+  );
 }
 
 export function CardHeader({ children, className = "" }: CardProps) {
   return (
-    <div className={`px-6 py-5 border-b border-slate-200/60 dark:border-slate-700/40 ${className}`}>
+    <div
+      className={cn(
+        "px-5 py-4 border-b border-border flex items-center justify-between",
+        className
+      )}
+    >
       {children}
     </div>
   );
@@ -19,14 +34,10 @@ export function CardHeader({ children, className = "" }: CardProps) {
 
 export function CardTitle({ children, className = "" }: CardProps) {
   return (
-    <h3
-      className={`text-base font-semibold text-slate-800 dark:text-slate-100 tracking-tight ${className}`}
-    >
-      {children}
-    </h3>
+    <h3 className={cn("text-sm font-semibold text-fg tracking-tight", className)}>{children}</h3>
   );
 }
 
 export function CardContent({ children, className = "" }: CardProps) {
-  return <div className={`px-6 py-5 ${className}`}>{children}</div>;
+  return <div className={cn("p-5", className)}>{children}</div>;
 }

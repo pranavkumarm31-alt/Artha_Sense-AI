@@ -14,7 +14,7 @@ from app.embedding_service import EmbeddingProviderError, embed_texts
 from app.llm_provider import LLMProviderError, generate_grounded_answer
 from app.main import app
 from app.research_assistant import _validate_answer
-from app.retrieval_service import retrieve_evidence
+from app.retrieval_service import infer_indicator, retrieve_evidence
 
 
 def test_text_ingestion_chunks_and_hashes_deterministically():
@@ -145,6 +145,41 @@ def test_retrieval_combines_structured_data_and_semantic_chunks(monkeypatch):
     result = asyncio.run(retrieve_evidence("latest CPI inflation", limit=4))
 
     assert {item["kind"] for item in result} == {"observation", "document"}
+
+def test_structured_retrieval_does_not_require_embeddings_without_documents(monkeypatch):
+    observation = {
+        "id": "obs:gdp_real_growth:2026-Q2",
+        "kind": "observation",
+        "title": "GDP growth — Q2 FY 2026-27",
+        "content": "Observed value: 7.8 percent.",
+        "source_name": "MoSPI",
+        "source_url": "https://mospi.gov.in",
+        "observation_period": "Q2 FY 2026-27",
+        "publication_date": None,
+        "metadata": {"indicator_code": "gdp_real_growth"},
+    }
+    monkeypatch.setattr(
+        "app.retrieval_service.database.get_structured_research_evidence",
+        lambda **_kwargs: [observation],
+    )
+    monkeypatch.setattr(
+        "app.retrieval_service.database.search_research_chunks",
+        lambda **_kwargs: [],
+    )
+    monkeypatch.setattr(
+        "app.retrieval_service.database.get_history_range",
+        lambda *_args, **_kwargs: [],
+    )
+
+    async def embeddings_must_not_be_requested(_texts):
+        pytest.fail("No document chunks were available for semantic ranking.")
+
+    monkeypatch.setattr("app.retrieval_service.embed_texts", embeddings_must_not_be_requested)
+
+    result = asyncio.run(retrieve_evidence("latest GDP growth", limit=4))
+
+    assert [item["id"] for item in result] == [observation["id"]]
+    assert infer_indicator("GVA agriculture growth") == "gva_agriculture_growth"
 
 
 def test_grounding_rejects_uncited_numbers_and_unknown_citations():

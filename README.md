@@ -1,6 +1,6 @@
-# India Economic Dashboard
+# Artha Sense - AI
 
-**India's latest available official economic indicators, powered by MoSPI data.**
+**AI-Powered Economic Intelligence & Decision Support Platform for India, powered by MoSPI and official state datasets.**
 
 [![Next.js](https://img.shields.io/badge/Next.js-15-black?logo=next.js)](https://nextjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-blue?logo=typescript)](https://www.typescriptlang.org/)

@@ -1,7 +1,7 @@
 import math
 import re
 from datetime import date, datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -269,6 +269,7 @@ class AnalysisPoint(BaseModel):
     observation_start: date
     observation_period: str
     value: float
+    value_type: ValueType | None = None
     period_change: float | None
     year_on_year_change: float | None
     year_on_year_percent_change: float | None
@@ -381,6 +382,20 @@ class AnomalyDetectRequest(BaseModel):
         return self
 
 
+class AnomalyTimelinePoint(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
+    observation_period: str
+    observation_start: date
+    actual_value: float
+    expected_value: float | None = None
+    expected_lower: float | None = None
+    expected_upper: float | None = None
+    is_anomaly: bool = False
+    anomaly_score: float | None = None
+    severity: AnomalySeverity | None = None
+
+
 class AnomalyResponse(BaseModel):
     model_config = ConfigDict(protected_namespaces=())
 
@@ -390,6 +405,8 @@ class AnomalyResponse(BaseModel):
     observation_start: date
     actual_value: float
     expected_value: float
+    expected_lower: float | None = None
+    expected_upper: float | None = None
     absolute_deviation: float
     percentage_deviation: float | None
     anomaly_score: float
@@ -411,6 +428,7 @@ class AnomalyDetectResponse(BaseModel):
     persisted_count: int
     methods: list[AnomalyMethod]
     anomalies: list[AnomalyResponse]
+    timeline: list[AnomalyTimelinePoint] = Field(default_factory=list)
 
 
 class AnomalySummaryResponse(BaseModel):
@@ -507,3 +525,299 @@ class ResearchSourceResponse(BaseModel):
     source_type: Literal["economic_data", "document"]
     latest_observation: date | None = None
     publication_date: date | None = None
+
+
+class ResearchModelResponse(BaseModel):
+    provider: Literal["ollama", "openai", "standalone"]
+    status: Literal["connected", "configured", "deterministic_grounding", "offline"]
+    active_model: str
+    available_models: list[str] = Field(default_factory=list)
+    details: dict[str, object] = Field(default_factory=dict)
+
+
+# --- Phase 6: Decision Support Schemas ---
+
+ScenarioType = Literal["optimistic", "baseline", "pessimistic", "custom"]
+
+
+class ScenarioAssumptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    gdp_growth_change: float = Field(default=0.0, ge=-10.0, le=10.0)
+    cpi_inflation_change: float = Field(default=0.0, ge=-10.0, le=10.0)
+    wpi_inflation_change: float = Field(default=0.0, ge=-10.0, le=10.0)
+    iip_growth_change: float = Field(default=0.0, ge=-10.0, le=10.0)
+    interest_rate_change: float = Field(default=0.0, ge=-5.0, le=5.0)
+
+
+class CreateScenarioRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=200)
+    scenario_type: ScenarioType
+    assumptions: ScenarioAssumptions
+    description: str | None = Field(default=None, max_length=1000)
+
+
+class SimulationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assumptions: ScenarioAssumptions
+
+
+class SensitivityRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    indicator_code: Literal["gdp_real_growth", "cpi_inflation", "wpi_inflation", "iip_growth"]
+    change_amount: float = Field(default=1.0, ge=-5.0, le=5.0)
+
+
+class CompareRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scenario_ids: list[UUID] = Field(min_length=2, max_length=5)
+
+
+class StateComparisonRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    states: list[str] = Field(min_length=1, max_length=15)
+    indicator_code: Literal[
+        "gdp_real_growth",
+        "cpi_inflation",
+        "wpi_inflation",
+        "iip_growth",
+        "gsdp_growth",
+        "gsdp_constant",
+        "gsdp_current",
+    ] = "gdp_real_growth"
+
+
+class IndicatorImpact(BaseModel):
+    indicator_code: str
+    indicator_name: str
+    baseline_value: float | None
+    baseline_period: str | None
+    adjusted_value: float | None
+    change: float
+    percentage_change: float | None
+    direction: Literal["increase", "decrease", "unchanged"]
+    impact_explanation: str
+    data_source: str
+    data_period: str | None
+    is_hypothetical: bool = True
+
+
+class SimulationResponse(BaseModel):
+    assumptions: ScenarioAssumptions
+    impacts: list[IndicatorImpact]
+    methodology: str
+    caveats: list[str]
+    computed_at: datetime
+
+
+class ScenarioResponse(BaseModel):
+    id: str
+    name: str
+    scenario_type: ScenarioType
+    assumptions: ScenarioAssumptions
+    impacts: list[IndicatorImpact]
+    description: str | None
+    methodology: str
+    caveats: list[str]
+    created_at: datetime
+
+
+class ScenarioComparisonResponse(BaseModel):
+    scenarios: list[ScenarioResponse]
+    comparison_summary: dict[str, object]
+    methodology: str
+
+
+class SensitivityResult(BaseModel):
+    input_indicator: str
+    input_change: float
+    affected_indicators: list[IndicatorImpact]
+    correlation_data: dict[str, object]
+    methodology: str
+    limitations: list[str]
+    status: Literal["success", "insufficient_data", "partial"]
+
+
+class SectorRisk(BaseModel):
+    sector: str
+    supporting_indicators: list[str]
+    identified_risks: list[str]
+    risk_severity: Literal["low", "medium", "high", "data_unavailable"]
+    supporting_evidence: list[str]
+    explanation: str
+    data_sources: list[str]
+    observation_period: str | None
+
+
+class SectorRiskResponse(BaseModel):
+    sectors: list[SectorRisk]
+    methodology: str
+    assessment_date: datetime
+    caveats: list[str]
+
+
+class StateComparisonResult(BaseModel):
+    status: Literal["available", "state_data_unavailable"]
+    message: str
+    national_data: list[IndicatorImpact] | None = None
+    state_data: dict[str, list[IndicatorImpact]] | None = None
+    ranked_states: list[dict[str, Any]] | None = None
+    methodology: str | None = None
+
+
+# --- State-Wise Economic Prediction Schemas ---
+
+class StateSummary(BaseModel):
+    state_code: str
+    state_name: str
+    capital: str
+    share_of_gdp_pct: float
+    observation_count: int
+    earliest_year: str
+    latest_year: str
+    latest_gsdp_constant_crore: float
+    latest_gsdp_current_crore: float
+    latest_growth_rate: float
+    latest_observation_type: str = "official_actual"
+    source_name: str
+    source_url: str
+
+
+class StateForecastRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    indicator: Literal["gsdp_growth", "gsdp_constant", "gsdp_current"] = "gsdp_growth"
+    horizon: int = Field(default=3, ge=1, le=5)
+    model_name: Literal["auto", "linear_trend", "autoregressive", "cagr"] = "auto"
+
+
+class StateForecastPoint(BaseModel):
+    financial_year: str
+    forecast_value: float
+    lower_bound: float
+    upper_bound: float
+    prediction_lower_bound: float | None = None
+    prediction_upper_bound: float | None = None
+    confidence_level: float = 0.95
+    observation_type: str = "ai_forecast"
+    period_label: str | None = None
+    horizon_step: int | None = None
+
+
+class StateHistoricalPoint(BaseModel):
+    financial_year: str
+    actual_value: float
+    observation_type: str = "official_actual"
+    period_label: str | None = None
+    publication_date: str | None = None
+    source_name: str | None = None
+
+
+class StateForecastResponse(BaseModel):
+    state_code: str
+    state_name: str
+    capital: str | None = None
+    share_of_gdp_pct: float | None = None
+    geographic_scope: str | None = None
+    indicator_code: str
+    indicator_label: str
+    unit: str
+    base_year: str
+    model_name: str
+    training_observations: int
+    sample_size: int | None = None
+    test_sample_size: int | None = None
+    latest_actual_period: str
+    latest_actual_value: float
+    latest_observation_type: str | None = None
+    validation_mape: float
+    validation_mae: float | None = None
+    validation_rmse: float
+    validation_method: str | None = None
+    forecast_horizon_years: int
+    historical_series: list[StateHistoricalPoint]
+    forecast_series: list[StateForecastPoint]
+    data_source: str
+    data_source_url: str
+    notes: str | None = None
+
+
+# --- Phase 6 Redesign: Real-Time Economic Intelligence Schemas ---
+
+class IndicatorOverviewItem(BaseModel):
+    indicator_code: str
+    name: str
+    frequency: str
+    value: float | None
+    unit: str
+    previous_value: float | None
+    change: float | None
+    percentage_change: float | None
+    direction: Literal["up", "down", "stable"]
+    movement_classification: Literal["increasing", "decreasing", "stable", "volatile"]
+    observation_period: str | None
+    observation_start: date | None
+    publication_date: date | None
+    source: str
+    source_url: str
+    source_status: Literal["LIVE", "STALE", "OFFLINE"]
+    is_market_data: bool = False
+
+
+class EconomicIntelligenceOverviewResponse(BaseModel):
+    indicators: list[IndicatorOverviewItem]
+    rbi_policy_rate: float | None
+    policy_rate_source: str
+    overall_macro_health: Literal["resilient", "moderate", "fragile", "uncertain"]
+    health_summary: str
+    last_updated_at: datetime
+    freshness_notice: str
+
+
+class EconomicRiskItem(BaseModel):
+    id: str
+    category: Literal["inflation", "growth", "industrial", "divergence", "anomaly", "structural"]
+    severity: Literal["low", "medium", "high"]
+    title: str
+    indicator_involved: str
+    supporting_observation: str
+    historical_comparison: str
+    detection_methodology: str
+    date_detected: date
+    explanation: str
+
+
+class EconomicRiskIntelligenceResponse(BaseModel):
+    risks: list[EconomicRiskItem]
+    total_detected: int
+    high_severity_count: int
+    medium_severity_count: int
+    low_severity_count: int
+    methodology: str
+    evaluated_at: datetime
+
+
+class PredictiveIndicatorForecast(BaseModel):
+    indicator_code: str
+    indicator_name: str
+    model_name: str
+    horizon: int
+    observations_used: int
+    forecast_points: list[ForecastPointResponse]
+    metrics: ForecastMetricsResponse | None
+    generated_at: datetime
+    disclaimer: str
+
+
+class PredictiveEconomicAnalysisResponse(BaseModel):
+    forecasts: list[PredictiveIndicatorForecast]
+    methodology: str
+    disclaimer: str
+
+

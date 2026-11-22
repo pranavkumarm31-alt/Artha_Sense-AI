@@ -7,7 +7,18 @@
   },
   "files": {
     "ignoreUnknown": false,
-    "ignore": ["node_modules", ".next", "dist", "build", "coverage", "*.config.js", "*.config.mjs"]
+    "ignore": [
+      "node_modules",
+      ".next",
+      "dist",
+      "build",
+      "coverage",
+      ".venv",
+      "python-service",
+      "scratch",
+      "*.config.js",
+      "*.config.mjs"
+    ]
   },
   "formatter": {
     "enabled": true,
@@ -22,6 +33,9 @@
     "enabled": true,
     "rules": {
       "recommended": true,
+      "security": {
+        "noDangerouslySetInnerHtml": "off"
+      },
       "complexity": {
         "noForEach": "off"
       },

@@ -12,7 +12,8 @@ type TabId =
   | "forecasts"
   | "analysis"
   | "anomalies"
-  | "research";
+  | "research"
+  | "decisions";
 
 interface HeaderProps {
   activeTab: TabId;
@@ -34,6 +35,7 @@ const tabs: { id: TabId; label: string; shortLabel: string }[] = [
   { id: "forecasts", label: "AI Forecasts", shortLabel: "Forecasts" },
   { id: "analysis", label: "Economic Analysis", shortLabel: "Analysis" },
   { id: "anomalies", label: "Anomaly Detection", shortLabel: "Anomalies" },
+  { id: "decisions", label: "Decision Support", shortLabel: "Decisions" },
   { id: "research", label: "Research Assistant", shortLabel: "Research" },
 ];
 
@@ -82,10 +84,10 @@ export function Header({
             </div>
             <div className="min-w-0">
               <h1 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight truncate">
-                India Economic Dashboard
+                Artha Sense - AI
               </h1>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:block">
-                Ministry of Statistics & Programme Implementation
+                AI-Powered Economic Intelligence & Decision Support
               </p>
             </div>
           </div>

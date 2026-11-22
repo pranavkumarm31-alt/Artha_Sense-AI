@@ -1,4 +1,4 @@
-# India Economic Dashboard
+# Artha Sense - AI
 
 ## Architecture
 

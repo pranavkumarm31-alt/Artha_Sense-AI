@@ -1,26 +1,29 @@
 "use client";
 
 import { useTheme } from "@/components/theme-provider";
+import { CHART_THEME_DARK, CHART_THEME_LIGHT } from "@/lib/chart-theme";
 
 export function useChartTheme() {
   const { theme } = useTheme();
   const isDark = theme === "dark";
+  const tokens = isDark ? CHART_THEME_DARK : CHART_THEME_LIGHT;
 
   return {
     isDark,
-    grid: isDark ? "#334155" : "#e2e8f0",
-    axis: isDark ? "#475569" : "#cbd5e1",
-    tick: isDark ? "#94a3b8" : "#64748b",
-    tooltipBg: isDark ? "rgba(15, 23, 42, 0.95)" : "rgba(255, 255, 255, 0.95)",
-    tooltipBorder: isDark ? "rgba(51, 65, 85, 0.6)" : "rgba(226, 232, 240, 0.8)",
+    grid: tokens.grid,
+    axis: tokens.axis,
+    tick: tokens.text,
+    tooltipBg: tokens.tooltipBg,
+    tooltipBorder: tokens.tooltipBorder,
     tooltipStyle: {
-      backgroundColor: isDark ? "rgba(15, 23, 42, 0.95)" : "rgba(255, 255, 255, 0.95)",
-      borderRadius: "12px",
-      border: isDark ? "1px solid rgba(51, 65, 85, 0.6)" : "1px solid rgba(226, 232, 240, 0.8)",
-      boxShadow: isDark ? "0 4px 12px rgba(0, 0, 0, 0.4)" : "0 4px 12px rgba(0, 0, 0, 0.08)",
-      padding: "12px 14px",
-      color: isDark ? "#e2e8f0" : "#0f172a",
+      backgroundColor: tokens.tooltipBg,
+      borderRadius: "6px",
+      border: `1px solid ${tokens.tooltipBorder}`,
+      boxShadow: isDark ? "0 4px 12px rgba(0, 0, 0, 0.5)" : "0 4px 12px rgba(0, 0, 0, 0.08)",
+      padding: "8px 12px",
+      color: isDark ? "#f8fafc" : "#0f172a",
       fontSize: "12px",
+      fontFamily: "var(--font-geist-mono), monospace",
     } as React.CSSProperties,
   };
 }

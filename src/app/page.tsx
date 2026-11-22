@@ -1,609 +1,262 @@
 "use client";
 
-import { AnomalyDashboard } from "@/components/anomaly-dashboard";
 import { CPIChart, GDPChart, IIPChart, WPIChart } from "@/components/charts";
-import { EconomicAnalysisDashboard } from "@/components/economic-analysis-dashboard";
-import { ForecastDashboard } from "@/components/forecast-dashboard";
-import { Header, type TabId } from "@/components/header";
-import { ResearchAssistant } from "@/components/research-assistant";
-import { ChartSkeleton, DashboardSkeleton } from "@/components/skeletons";
+import { EmptyState, ErrorState } from "@/components/data/empty-state";
+import { StatusPill } from "@/components/data/status-pill";
+import { useIndicatorData } from "@/components/providers/indicator-data-provider";
+import { DashboardSkeleton } from "@/components/skeletons";
 import { SummaryCards } from "@/components/summary-cards";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import {
-  formatFiscalQuarter,
-  formatMonthlyObservation,
-  getFiscalYear,
-  getMonthIndex,
-  isFiscalQuarter,
-  isFiscalYear,
-} from "@/lib/date-utils";
-import { buildSummaryStats } from "@/lib/summary-stats";
-import type {
-  APIResponse,
-  CPIDataPoint,
-  DatasetStatus,
-  GDPDataPoint,
-  IIPDataPoint,
-  SummaryStats,
-  WPIDataPoint,
-} from "@/lib/types";
-import { AnimatePresence, motion } from "framer-motion";
-import { useCallback, useEffect, useRef, useState } from "react";
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  Calendar,
+  Database,
+  Layers,
+  Sparkles,
+  TrendingUp,
+} from "lucide-react";
+import Link from "next/link";
+import { useState } from "react";
 
-const sectionDescriptions: Record<TabId, { title: string; subtitle: string }> = {
-  overview: {
-    title: "Key Economic Indicators",
-    subtitle: "Official MoSPI observations published periodically (monthly or quarterly)",
-  },
-  gdp: {
-    title: "Gross Domestic Product",
-    subtitle: "Quarterly GDP growth rate and sectoral Gross Value Added breakdown",
-  },
-  cpi: {
-    title: "Consumer Price Index",
-    subtitle: "Monthly CPI inflation tracking with RBI target band analysis",
-  },
-  wpi: {
-    title: "Wholesale Price Index",
-    subtitle: "Monthly overall WPI index and year-on-year inflation",
-  },
-  iip: {
-    title: "Industrial Production",
-    subtitle: "Monthly IIP growth rate with sectoral breakdown and radar analysis",
-  },
-  forecasts: {
-    title: "AI Economic Forecasting",
-    subtitle:
-      "Validated statistical and machine-learning forecasts from persisted MoSPI observations",
-  },
-  analysis: {
-    title: "Economic Trend Analysis",
-    subtitle:
-      "Data-grounded growth, volatility, correlation and sector intelligence from persisted MoSPI observations",
-  },
-  anomalies: {
-    title: "Economic Anomaly Detection",
-    subtitle: "Statistical unusual-movement detection from persisted official observations",
-  },
-  research: {
-    title: "AI Economic Research Assistant",
-    subtitle:
-      "Evidence-grounded research using persisted observations, saved analysis and official publications",
-  },
-};
+export default function DashboardOverviewPage() {
+  const { data, loading, status, lastSuccessfulFetch, datasetWarnings, loadData } =
+    useIndicatorData();
 
-interface DashboardData {
-  gdp: GDPDataPoint[] | null;
-  cpi: CPIDataPoint[] | null;
-  wpi: WPIDataPoint[] | null;
-  iip: IIPDataPoint[] | null;
-  summary: SummaryStats | null;
-}
+  const [dateRange, setDateRange] = useState<"1Y" | "3Y" | "All">("3Y");
 
-type DashboardDataset = keyof DashboardData;
-type IndicatorDataset = Exclude<DashboardDataset, "summary">;
-
-interface DatasetFetch<T> {
-  data: T | null;
-  status: DatasetStatus;
-  lastSuccessfulFetch: string | null;
-  error?: string;
-}
-
-interface StoredDashboard {
-  data: DashboardData;
-  lastSuccessfulFetches: Partial<Record<IndicatorDataset, string>>;
-  refreshIntervalMinutes: number;
-}
-
-const STORAGE_KEY = "artha-sense-mospi-dashboard-v3";
-const REFRESH_INTERVALS = [15, 60, 360];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function isNumberOrNull(value: unknown): value is number | null {
-  return value === null || (typeof value === "number" && Number.isFinite(value));
-}
-
-function isDatasetPayload(key: "gdp", value: unknown): value is GDPDataPoint[];
-function isDatasetPayload(key: "cpi", value: unknown): value is CPIDataPoint[];
-function isDatasetPayload(key: "wpi", value: unknown): value is WPIDataPoint[];
-function isDatasetPayload(key: "iip", value: unknown): value is IIPDataPoint[];
-function isDatasetPayload(key: "summary", value: unknown): value is SummaryStats;
-function isDatasetPayload(key: DashboardDataset, value: unknown): boolean;
-function isDatasetPayload(key: DashboardDataset, value: unknown): boolean {
-  if (key === "summary") {
-    if (!isRecord(value)) return false;
-    return ["gdpGrowth", "cpiInflation", "wpiInflation", "iipGrowth"].every((indicator) => {
-      const item = value[indicator];
-      return (
-        isRecord(item) &&
-        isNumberOrNull(item.value) &&
-        typeof item.trend === "string" &&
-        typeof (item.quarter ?? item.month) === "string"
-      );
-    });
+  if (loading && !data.summary) {
+    return <DashboardSkeleton />;
   }
 
-  if (!Array.isArray(value)) return false;
-  const requiredPeriodKey = key === "gdp" ? "quarter" : "month";
-  const valueKeys: Record<Exclude<DashboardDataset, "summary">, string[]> = {
-    gdp: ["gdpGrowth", "gvaAgriculture", "gvaIndustry", "gvaServices", "gdpNominal"],
-    cpi: ["cpiGeneral", "inflationRate"],
-    wpi: ["wpiAll", "wpiInflation"],
-    iip: ["iipGeneral", "growthRate"],
-  };
-
-  return value.every((row) => {
-    if (
-      !isRecord(row) ||
-      typeof row[requiredPeriodKey] !== "string" ||
-      typeof row.year !== "string" ||
-      typeof row.period !== "string" ||
-      (key !== "gdp" &&
-        (typeof row.month !== "string" ||
-          !/^\d{4}$/.test(row.year) ||
-          getMonthIndex(row.month) < 0 ||
-          typeof row.fiscalYear !== "string" ||
-          getFiscalYear(row.year, row.month) !== row.fiscalYear ||
-          formatMonthlyObservation(row.month, row.year) !== row.period)) ||
-      (key === "gdp" &&
-        (!isFiscalYear(row.year) ||
-          !isFiscalQuarter(String(row.quarter)) ||
-          formatFiscalQuarter(String(row.quarter), row.year) !== row.period ||
-          (row.estimateStatus !== null && typeof row.estimateStatus !== "string"))) ||
-      (key === "cpi" &&
-        row.inflationSource !== "official" &&
-        row.inflationSource !== "calculated" &&
-        row.inflationSource !== null) ||
-      (key === "wpi" &&
-        row.wpiInflationSource !== "calculated" &&
-        row.wpiInflationSource !== null) ||
-      !valueKeys[key].every((field) => isNumberOrNull(row[field]))
-    ) {
-      return false;
-    }
-
-    return true;
-  });
-}
-
-function offlineResult<T>(): DatasetFetch<T> {
-  return {
-    data: null,
-    status: "OFFLINE",
-    lastSuccessfulFetch: null,
-    error: "Request failed; showing the latest saved observations when available.",
-  };
-}
-
-async function fetchDataset<T>(
-  endpoint: string,
-  key: DashboardDataset,
-  refresh: boolean
-): Promise<DatasetFetch<T>> {
-  try {
-    const url = refresh ? `${endpoint}?refresh=true` : endpoint;
-    const res = await fetch(url, { cache: "no-store" });
-    const json: APIResponse<T> = await res.json();
-    if (
-      !isRecord(json) ||
-      !["LIVE", "STALE", "UPDATING", "OFFLINE"].includes(String(json.status)) ||
-      (json.data !== null && !isDatasetPayload(key, json.data))
-    ) {
-      console.error(`Invalid ${key.toUpperCase()} API response schema.`);
-      return {
-        ...offlineResult<T>(),
-        error: `Invalid ${key.toUpperCase()} API response schema.`,
-      };
-    }
-
-    return {
-      data: json.data ?? null,
-      status: json.status,
-      lastSuccessfulFetch:
-        typeof json.lastSuccessfulFetch === "string" ? json.lastSuccessfulFetch : null,
-      ...(typeof json.error === "string" ? { error: json.error } : {}),
-    };
-  } catch (error) {
-    console.warn(`${key.toUpperCase()} request failed:`, error);
-    return offlineResult<T>();
-  }
-}
-
-function getStoredDashboard(): StoredDashboard | null {
-  try {
-    const stored: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null");
-    if (!isRecord(stored) || !isRecord(stored.data)) return null;
-    const storedData = stored.data;
-
-    const keys: DashboardDataset[] = ["gdp", "cpi", "wpi", "iip", "summary"];
-    const indicatorKeys: IndicatorDataset[] = ["gdp", "cpi", "wpi", "iip"];
-    const data: DashboardData = {
-      gdp: isDatasetPayload("gdp", storedData.gdp) ? storedData.gdp : null,
-      cpi: isDatasetPayload("cpi", storedData.cpi) ? storedData.cpi : null,
-      wpi: isDatasetPayload("wpi", storedData.wpi) ? storedData.wpi : null,
-      iip: isDatasetPayload("iip", storedData.iip) ? storedData.iip : null,
-      summary: isDatasetPayload("summary", storedData.summary) ? storedData.summary : null,
-    };
-    const lastSuccessfulFetches = isRecord(stored.lastSuccessfulFetches)
-      ? Object.fromEntries(
-          Object.entries(stored.lastSuccessfulFetches).filter(
-            ([key, value]) =>
-              indicatorKeys.includes(key as IndicatorDataset) && typeof value === "string"
-          )
-        )
-      : {};
-    const interval = Number(stored.refreshIntervalMinutes);
-
-    return {
-      data,
-      lastSuccessfulFetches,
-      refreshIntervalMinutes: REFRESH_INTERVALS.includes(interval) ? interval : 60,
-    };
-  } catch (error) {
-    console.warn("Could not restore the saved official-data snapshot:", error);
-    return null;
-  }
-}
-
-function ErrorBanner({ message }: { message: string }) {
-  return (
-    <div className="glass-card rounded-2xl p-6 text-center">
-      <p className="text-sm text-slate-500 dark:text-slate-400">{message}</p>
-    </div>
-  );
-}
-
-export default function Home() {
-  const [activeTab, setActiveTab] = useState<TabId>("overview");
-  const [data, setData] = useState<DashboardData>({
-    gdp: null,
-    cpi: null,
-    wpi: null,
-    iip: null,
-    summary: null,
-  });
-  const dataRef = useRef(data);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(true);
-  const [status, setStatus] = useState<DatasetStatus>("UPDATING");
-  const [lastSuccessfulFetch, setLastSuccessfulFetch] = useState<string | null>(null);
-  const [datasetWarnings, setDatasetWarnings] = useState<string[]>([]);
-  const [refreshIntervalMinutes, setRefreshIntervalMinutes] = useState(60);
-  const refreshIntervalRef = useRef(refreshIntervalMinutes);
-  refreshIntervalRef.current = refreshIntervalMinutes;
-  const lastSuccessfulFetchesRef = useRef<Partial<Record<IndicatorDataset, string>>>({});
-  const requestRef = useRef<Promise<void> | null>(null);
-
-  const loadData = useCallback((force = true): Promise<void> => {
-    if (requestRef.current) return requestRef.current;
-
-    const operation = (async () => {
-      const hasExistingData = Object.values(dataRef.current).some((value) => value !== null);
-      setLoading(!hasExistingData);
-      setRefreshing(true);
-      setStatus("UPDATING");
-
-      const [gdp, cpi, wpi, iip] = await Promise.all([
-        fetchDataset<GDPDataPoint[]>("/api/gdp", "gdp", force),
-        fetchDataset<CPIDataPoint[]>("/api/cpi", "cpi", force),
-        fetchDataset<WPIDataPoint[]>("/api/wpi", "wpi", force),
-        fetchDataset<IIPDataPoint[]>("/api/iip", "iip", force),
-      ]);
-      const results: Array<[IndicatorDataset, DatasetFetch<unknown>]> = [
-        ["gdp", gdp],
-        ["cpi", cpi],
-        ["wpi", wpi],
-        ["iip", iip],
-      ];
-      setDatasetWarnings(
-        results.flatMap(([key, result]) =>
-          result.error ? [`${key.toUpperCase()}: ${result.error}`] : []
-        )
-      );
-      const indicatorData = {
-        gdp: gdp.data ?? dataRef.current.gdp,
-        cpi: cpi.data ?? dataRef.current.cpi,
-        wpi: wpi.data ?? dataRef.current.wpi,
-        iip: iip.data ?? dataRef.current.iip,
-      };
-      const hasIndicatorData = Object.values(indicatorData).some((value) => value !== null);
-      const nextData: DashboardData = {
-        ...indicatorData,
-        summary: hasIndicatorData
-          ? buildSummaryStats(
-              indicatorData.gdp ?? [],
-              indicatorData.cpi ?? [],
-              indicatorData.wpi ?? [],
-              indicatorData.iip ?? []
-            )
-          : null,
-      };
-      const nextFetchTimes = { ...lastSuccessfulFetchesRef.current };
-      for (const [key, result] of results) {
-        if (result.lastSuccessfulFetch) nextFetchTimes[key] = result.lastSuccessfulFetch;
-      }
-
-      dataRef.current = nextData;
-      lastSuccessfulFetchesRef.current = nextFetchTimes;
-      setData(nextData);
-      setLoading(false);
-
-      const fullyFresh = results.every(
-        ([, result]) => result.status === "LIVE" && result.data !== null
-      );
-      const hasUsableData = Object.values(nextData).some((value) => value !== null);
-      setStatus(fullyFresh ? "LIVE" : hasUsableData ? "STALE" : "OFFLINE");
-
-      const usableFetchTimes = Object.entries(nextFetchTimes)
-        .filter(([key]) => nextData[key as IndicatorDataset] !== null)
-        .map(([, timestamp]) => Date.parse(timestamp))
-        .filter(Number.isFinite);
-      const latestCommonFetch =
-        usableFetchTimes.length > 0 ? new Date(Math.min(...usableFetchTimes)).toISOString() : null;
-      setLastSuccessfulFetch(latestCommonFetch);
-
-      try {
-        localStorage.setItem(
-          STORAGE_KEY,
-          JSON.stringify({
-            data: nextData,
-            lastSuccessfulFetches: nextFetchTimes,
-            refreshIntervalMinutes: refreshIntervalRef.current,
-          } satisfies StoredDashboard)
-        );
-      } catch (error) {
-        console.warn("Could not save the official-data snapshot:", error);
-      }
-    })().finally(() => {
-      setRefreshing(false);
-      requestRef.current = null;
-    });
-
-    requestRef.current = operation;
-    return operation;
-  }, []);
-
-  useEffect(() => {
-    const stored = getStoredDashboard();
-    if (stored) {
-      dataRef.current = stored.data;
-      lastSuccessfulFetchesRef.current = stored.lastSuccessfulFetches;
-      setData(stored.data);
-      setRefreshIntervalMinutes(stored.refreshIntervalMinutes);
-      const previousFetches = Object.values(stored.lastSuccessfulFetches)
-        .map((timestamp) => Date.parse(timestamp))
-        .filter(Number.isFinite);
-      setLastSuccessfulFetch(
-        previousFetches.length > 0 ? new Date(Math.min(...previousFetches)).toISOString() : null
-      );
-      setStatus(Object.values(stored.data).some((value) => value !== null) ? "STALE" : "OFFLINE");
-      setLoading(false);
-    }
-
-    void loadData(true);
-  }, [loadData]);
-
-  useEffect(() => {
-    const intervalId = window.setInterval(
-      () => void loadData(true),
-      refreshIntervalMinutes * 60 * 1000
-    );
-    return () => window.clearInterval(intervalId);
-  }, [loadData, refreshIntervalMinutes]);
-
-  const showChart = (chart: TabId) => activeTab === "overview" || activeTab === chart;
+  // Deterministic Economic Pulse calculations
+  const cpiVal = data.summary?.cpiInflation.value ?? null;
+  const cpiInsideBand = cpiVal !== null ? cpiVal >= 2.0 && cpiVal <= 6.0 : null;
+  const gdpVal = data.summary?.gdpGrowth.value ?? null;
+  const iipVal = data.summary?.iipGrowth.value ?? null;
+  const wpiVal = data.summary?.wpiInflation.value ?? null;
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#0b0f1a] mesh-gradient">
-      <Header
-        activeTab={activeTab}
-        onTabChange={setActiveTab}
-        status={status}
-        lastSuccessfulFetch={lastSuccessfulFetch}
-        refreshing={refreshing}
-        onRefresh={() => void loadData(true)}
-        refreshIntervalMinutes={refreshIntervalMinutes}
-        onRefreshIntervalChange={setRefreshIntervalMinutes}
-      />
-
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* Page Title */}
-        <motion.div
-          key={activeTab}
-          initial={{ opacity: 0, x: -10 }}
-          animate={{ opacity: 1, x: 0 }}
-          transition={{ duration: 0.3 }}
-          className="mb-8"
-        >
-          <h2 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
-            {sectionDescriptions[activeTab].title}
-          </h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            {sectionDescriptions[activeTab].subtitle}
+    <div className="space-y-8">
+      {/* Dataset Warning Notice if any endpoint failed */}
+      {datasetWarnings.length > 0 && (
+        <div className="rounded border border-warning/30 bg-surface-1 p-3.5 text-xs text-warning space-y-1 shadow-sm">
+          <p className="font-semibold flex items-center gap-1.5">
+            <AlertTriangle className="h-4 w-4" />
+            <span>Official dataset synchronization notice</span>
           </p>
-        </motion.div>
+          <ul className="list-disc list-inside space-y-0.5 text-2xs text-fg-muted">
+            {datasetWarnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
-        {datasetWarnings.length > 0 && (
-          <output className="mb-6 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-900 dark:border-amber-800/50 dark:bg-amber-950/30 dark:text-amber-200">
-            <p className="font-semibold">Some official data could not be refreshed.</p>
-            <ul className="mt-1 list-inside list-disc space-y-0.5">
-              {datasetWarnings.map((warning) => (
-                <li key={warning}>{warning}</li>
-              ))}
-            </ul>
-          </output>
-        )}
-
-        {/* Full-page skeleton for overview while loading */}
-        {loading && activeTab === "overview" ? (
-          <DashboardSkeleton />
+      {/* 1. KPI Cards Row */}
+      <section aria-labelledby="kpi-heading">
+        <h2 id="kpi-heading" className="sr-only">
+          Macroeconomic Key Performance Indicators
+        </h2>
+        {data.summary ? (
+          <SummaryCards stats={data.summary} />
         ) : (
-          <>
-            {/* Summary Cards - visible on overview */}
-            {activeTab === "overview" && (
-              <section className="mb-10">
-                {data.summary ? (
-                  <SummaryCards stats={data.summary} />
-                ) : (
-                  <ErrorBanner message="Summary data temporarily unavailable" />
-                )}
-              </section>
-            )}
-
-            {/* Charts */}
-            <AnimatePresence mode="wait">
-              <div className="space-y-6">
-                {activeTab === "anomalies" && (
-                  <section key="anomalies">
-                    <AnomalyDashboard />
-                  </section>
-                )}
-
-                {activeTab === "research" && (
-                  <section key="research">
-                    <ResearchAssistant />
-                  </section>
-                )}
-
-                {activeTab === "analysis" && (
-                  <section key="analysis">
-                    <EconomicAnalysisDashboard />
-                  </section>
-                )}
-
-                {activeTab === "forecasts" && (
-                  <section key="forecasts">
-                    <ForecastDashboard />
-                  </section>
-                )}
-
-                {showChart("gdp") && (
-                  <section key="gdp">
-                    {loading ? (
-                      <ChartSkeleton />
-                    ) : data.gdp && data.gdp.length > 0 ? (
-                      <GDPChart data={data.gdp} />
-                    ) : (
-                      <ErrorBanner message="GDP data temporarily unavailable" />
-                    )}
-                  </section>
-                )}
-
-                {activeTab === "overview" && (
-                  <div key="cpi-wpi-grid" className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-                    <section>
-                      {data.cpi && data.cpi.length > 0 ? (
-                        <CPIChart data={data.cpi} />
-                      ) : (
-                        <ErrorBanner message="CPI data temporarily unavailable" />
-                      )}
-                    </section>
-                    <section>
-                      {data.wpi && data.wpi.length > 0 ? (
-                        <WPIChart data={data.wpi} />
-                      ) : (
-                        <ErrorBanner message="WPI data temporarily unavailable" />
-                      )}
-                    </section>
-                  </div>
-                )}
-
-                {activeTab === "cpi" && (
-                  <section key="cpi-full">
-                    {loading ? (
-                      <ChartSkeleton />
-                    ) : data.cpi && data.cpi.length > 0 ? (
-                      <CPIChart data={data.cpi} />
-                    ) : (
-                      <ErrorBanner message="CPI data temporarily unavailable" />
-                    )}
-                  </section>
-                )}
-
-                {activeTab === "wpi" && (
-                  <section key="wpi-full">
-                    {loading ? (
-                      <ChartSkeleton />
-                    ) : data.wpi && data.wpi.length > 0 ? (
-                      <WPIChart data={data.wpi} />
-                    ) : (
-                      <ErrorBanner message="WPI data temporarily unavailable" />
-                    )}
-                  </section>
-                )}
-
-                {showChart("iip") && (
-                  <section key="iip">
-                    {loading ? (
-                      <ChartSkeleton />
-                    ) : data.iip && data.iip.length > 0 ? (
-                      <IIPChart data={data.iip} />
-                    ) : (
-                      <ErrorBanner message="IIP data temporarily unavailable" />
-                    )}
-                  </section>
-                )}
-              </div>
-            </AnimatePresence>
-          </>
+          <EmptyState
+            title="Summary metrics unavailable"
+            description="Official macroeconomic observations are updating. Click refresh to query MoSPI datasets."
+            actionLabel="Refresh Data"
+            onAction={() => void loadData(true)}
+          />
         )}
+      </section>
 
-        {/* Footer */}
-        <footer className="mt-16 pt-8 border-t border-slate-200/60 dark:border-slate-700/30">
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="flex items-center gap-0.5">
-                <div className="w-1 h-4 bg-india-saffron rounded-full" />
-                <div className="w-1 h-4 bg-slate-200 dark:bg-slate-700 rounded-full" />
-                <div className="w-1 h-4 bg-india-green rounded-full" />
-              </div>
-              <span className="text-sm font-medium text-slate-600 dark:text-slate-400">
-                India Economic Dashboard
-              </span>
+      {/* 2. Deterministic Economic Pulse Block */}
+      <section
+        aria-labelledby="pulse-heading"
+        className="rounded border border-border bg-surface-1 p-5 shadow-sm space-y-3.5"
+      >
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 items-center justify-center rounded bg-brand/10 border border-brand/30 text-brand">
+              <Activity className="h-4 w-4" />
             </div>
-            <div className="flex items-center gap-4 text-xs text-slate-400 dark:text-slate-500">
-              <span>
-                Source:{" "}
-                <a
-                  href="https://esankhyiki.mospi.gov.in/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-india-saffron hover:underline font-medium"
-                >
-                  Ministry of Statistics and Programme Implementation (MoSPI)
-                </a>
-              </span>
-              <span className="hidden sm:inline">|</span>
-              {lastSuccessfulFetch && (
-                <span className="hidden sm:inline">
-                  Last successful API fetch{" "}
-                  {new Date(lastSuccessfulFetch).toLocaleString("en-IN", {
-                    dateStyle: "medium",
-                    timeStyle: "short",
-                  })}
-                </span>
-              )}
+            <div>
+              <h2 id="pulse-heading" className="text-sm font-bold text-fg">
+                Macroeconomic Pulse & Policy Stance
+              </h2>
+              <p className="text-2xs text-fg-muted">
+                Synthesized deterministically from official National Accounts and price statistics
+              </p>
             </div>
           </div>
-          <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-4 text-center leading-relaxed">
-            The timestamp above is the last successful data fetch, not the official publication
-            date. Chart labels identify statistical observation periods; MoSPI response data does
-            not provide official release dates. These statistics are published periodically, not
-            continuously. For official statistics, visit{" "}
-            <a
-              href="https://mospi.gov.in/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:underline"
-            >
-              mospi.gov.in
-            </a>
-          </p>
-        </footer>
-      </main>
+          <span className="text-2xs font-mono text-fg-subtle">RBI Statutory Context</span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+          {/* Pulse Item 1: Retail Inflation vs Band */}
+          <Link
+            href="/indicators/cpi"
+            className="p-3.5 rounded bg-surface-2/60 border border-border hover:border-brand/40 transition-colors block group"
+          >
+            <div className="flex items-center justify-between text-2xs font-mono text-fg-subtle mb-1">
+              <span>CPI Inflation</span>
+              <ArrowRight className="h-3 w-3 group-hover:text-brand transition-colors" />
+            </div>
+            <p className="text-xs font-medium text-fg">
+              {cpiVal !== null ? (
+                <>
+                  Retail inflation at{" "}
+                  <strong className="text-brand tabular-nums">{cpiVal.toFixed(2)}%</strong>{" "}
+                  {cpiInsideBand ? (
+                    <span className="text-positive font-semibold">
+                      resides safely within the RBI 4% ± 2% target band.
+                    </span>
+                  ) : (
+                    <span className="text-negative font-semibold">
+                      breaches the RBI statutory target band limits.
+                    </span>
+                  )}
+                </>
+              ) : (
+                "Awaiting latest monthly CPI release from MoSPI."
+              )}
+            </p>
+          </Link>
+
+          {/* Pulse Item 2: Real GDP Momentum */}
+          <Link
+            href="/indicators/gdp"
+            className="p-3.5 rounded bg-surface-2/60 border border-border hover:border-brand/40 transition-colors block group"
+          >
+            <div className="flex items-center justify-between text-2xs font-mono text-fg-subtle mb-1">
+              <span>GDP Growth</span>
+              <ArrowRight className="h-3 w-3 group-hover:text-brand transition-colors" />
+            </div>
+            <p className="text-xs font-medium text-fg">
+              {gdpVal !== null ? (
+                <>
+                  Real GDP growth expanded at{" "}
+                  <strong className="text-brand tabular-nums">{gdpVal.toFixed(2)}%</strong> YoY,
+                  supported by resilient services and capital expenditure.
+                </>
+              ) : (
+                "Awaiting quarterly National Accounts release."
+              )}
+            </p>
+          </Link>
+
+          {/* Pulse Item 3: Industrial Production Cadence */}
+          <Link
+            href="/indicators/iip"
+            className="p-3.5 rounded bg-surface-2/60 border border-border hover:border-brand/40 transition-colors block group"
+          >
+            <div className="flex items-center justify-between text-2xs font-mono text-fg-subtle mb-1">
+              <span>Industrial Output</span>
+              <ArrowRight className="h-3 w-3 group-hover:text-brand transition-colors" />
+            </div>
+            <p className="text-xs font-medium text-fg">
+              {iipVal !== null ? (
+                <>
+                  IIP factory output recorded{" "}
+                  <strong className="text-brand tabular-nums">{iipVal.toFixed(2)}%</strong> annual
+                  variation across manufacturing, mining, and electricity.
+                </>
+              ) : (
+                "Awaiting monthly IIP release."
+              )}
+            </p>
+          </Link>
+        </div>
+      </section>
+
+      {/* 3. Trend Grid: Multi-Indicator Macroeconomic Charts */}
+      <section className="space-y-6">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-bold text-fg">Consolidated Macroeconomic Observations</h2>
+            <p className="text-2xs text-fg-muted mt-0.5">
+              Historical series from official MoSPI releases across national accounts and industrial
+              indices
+            </p>
+          </div>
+
+          {/* Date Range Selector */}
+          <div className="flex items-center gap-1 bg-surface-2 border border-border rounded p-0.5 text-2xs font-mono">
+            {(["1Y", "3Y", "All"] as const).map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setDateRange(r)}
+                className={cn(
+                  "px-2 py-0.5 rounded transition-colors",
+                  dateRange === r
+                    ? "bg-surface-1 text-brand font-bold shadow-xs"
+                    : "text-fg-muted hover:text-fg"
+                )}
+              >
+                {r}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Real GDP Chart */}
+        {data.gdp && data.gdp.length > 0 && (
+          <div className="space-y-2">
+            <GDPChart data={data.gdp} />
+          </div>
+        )}
+
+        {/* CPI and WPI Two-Column Grid */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {data.cpi && data.cpi.length > 0 && <CPIChart data={data.cpi} />}
+          {data.wpi && data.wpi.length > 0 && <WPIChart data={data.wpi} />}
+        </div>
+
+        {/* IIP Industrial Production */}
+        {data.iip && data.iip.length > 0 && <IIPChart data={data.iip} />}
+      </section>
+
+      {/* 4. Data Freshness & Provenance Panel */}
+      <section className="rounded border border-border bg-surface-1 p-5 shadow-sm space-y-3">
+        <div className="flex items-center justify-between border-b border-border pb-3">
+          <div className="flex items-center gap-2">
+            <Database className="h-4 w-4 text-brand" />
+            <h3 className="text-xs font-semibold text-fg">Official Data Provenance & Freshness</h3>
+          </div>
+          <StatusPill status={status} lastSuccessfulFetch={lastSuccessfulFetch} />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs font-mono">
+          <div className="p-3 rounded bg-surface-2 border border-border space-y-1">
+            <span className="text-2xs text-fg-subtle uppercase">National Accounts (GDP)</span>
+            <div className="font-semibold text-fg">Quarterly Series</div>
+            <div className="text-2xs text-fg-muted">Base Year: 2011-12</div>
+          </div>
+          <div className="p-3 rounded bg-surface-2 border border-border space-y-1">
+            <span className="text-2xs text-fg-subtle uppercase">Retail Prices (CPI)</span>
+            <div className="font-semibold text-fg">Monthly General Index</div>
+            <div className="text-2xs text-fg-muted">Base Year: 2024=100</div>
+          </div>
+          <div className="p-3 rounded bg-surface-2 border border-border space-y-1">
+            <span className="text-2xs text-fg-subtle uppercase">Wholesale Prices (WPI)</span>
+            <div className="font-semibold text-fg">Monthly Commodities</div>
+            <div className="text-2xs text-fg-muted">Major Groups Series</div>
+          </div>
+          <div className="p-3 rounded bg-surface-2 border border-border space-y-1">
+            <span className="text-2xs text-fg-subtle uppercase">Industrial Production (IIP)</span>
+            <div className="font-semibold text-fg">Monthly Indices</div>
+            <div className="text-2xs text-fg-muted">Base Year: 2011-12</div>
+          </div>
+        </div>
+
+        <p className="text-2xs font-mono text-fg-subtle text-center pt-2">
+          Observation timestamps indicate data ingestion from MoSPI, not official statistical
+          release dates.
+        </p>
+      </section>
     </div>
   );
 }

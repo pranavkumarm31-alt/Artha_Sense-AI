@@ -1,2 +1,6 @@
-// Skeleton components have moved to @/components/skeletons
-export { ChartSkeleton, DashboardSkeleton, SummaryCardSkeleton } from "@/components/skeletons";
+export {
+  Skeleton,
+  ChartSkeleton,
+  DashboardSkeleton,
+  SummaryCardSkeleton,
+} from "@/components/skeletons";

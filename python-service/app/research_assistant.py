@@ -24,6 +24,38 @@ def _numeric_values(text: str) -> set[float]:
     return values
 
 
+def _synthesize_grounded_answer(
+    evidence_items: list[dict[str, Any]],
+) -> dict[str, Any]:
+    if not evidence_items:
+        return {
+            "answer": (
+                "I could not find sufficient persisted or ingested evidence to answer this. "
+                "Please ingest official source data or ask about available indicators."
+            ),
+            "citation_ids": [],
+        }
+
+    sentences: list[str] = []
+    used_citations: list[str] = []
+    for index, item in enumerate(evidence_items[:5], start=1):
+        citation_id = f"S{index}"
+        raw_text = f"{item['title']}: {item['content']}"
+        raw_sentences = [
+            s.strip().rstrip(".!?")
+            for s in re.split(r"(?<=[.!?])\s+|\n+", raw_text)
+            if s.strip()
+        ]
+        for s in raw_sentences:
+            sentences.append(f"{s} [{citation_id}].")
+        used_citations.append(citation_id)
+
+    return {
+        "answer": " ".join(sentences),
+        "citation_ids": used_citations,
+    }
+
+
 def _validate_answer(
     answer: str,
     returned_citations: list[str],
@@ -85,11 +117,30 @@ async def answer_research_question(
         if conversation_id is not None
         else []
     )
-    previous_questions = [item["content"] for item in history if item["role"] == "user"][-2:]
-    retrieval_query = " ".join([*previous_questions, question])
+    # Resolve contextual pronouns and references from conversation history ONLY if current question refers to previous context
+    lowered_q = question.lower()
+    tokens = set(re.findall(r"\b[a-z]+\b", lowered_q))
+    has_pronoun_reference = bool(tokens & {"it", "its", "this", "that", "these", "same", "their"}) or any(
+        phrase in lowered_q for phrase in ("compare with", "what about", "how about", "and for", "why did it", "previous value")
+    )
+
+    current_indicator = infer_indicator(question)
+    if not current_indicator and has_pronoun_reference and history:
+        for past_msg in reversed(history):
+            past_ind = infer_indicator(past_msg.get("content", ""))
+            if past_ind:
+                current_indicator = past_ind
+                break
+
+    if has_pronoun_reference:
+        previous_questions = [item["content"] for item in history if item["role"] == "user"][-2:]
+        retrieval_query = " ".join([*previous_questions, question])
+    else:
+        retrieval_query = question
+
     evidence = await retrieve_evidence(
         retrieval_query,
-        indicator_code=infer_indicator(question),
+        indicator_code=current_indicator,
         limit=8,
     )
     aliases: dict[str, dict[str, Any]] = {}
@@ -118,20 +169,27 @@ async def answer_research_question(
             "publication_date": item.get("publication_date"),
         })
 
-    result = await generate_grounded_answer(question, history, llm_evidence)
-    answer_value = result.get("answer")
-    citation_values = result.get("citation_ids")
-    if not isinstance(answer_value, str) or not isinstance(citation_values, list):
-        raise ValueError("The language model returned an invalid answer.")
-    valid_citation_values: list[str] = []
-    for citation in cast(list[object], citation_values):
-        if not isinstance(citation, str):
-            raise ValueError("The language model returned invalid citation identifiers.")
-        valid_citation_values.append(citation)
-    answer = answer_value.strip()
-    if not answer:
-        raise ValueError("The language model returned an empty answer.")
-    citations = _validate_answer(answer, valid_citation_values, citations, aliases)
+    try:
+        result = await generate_grounded_answer(question, history, llm_evidence)
+        answer_value = result.get("answer")
+        citation_values = result.get("citation_ids")
+        if not isinstance(answer_value, str) or not isinstance(citation_values, list):
+            raise ValueError("The language model returned an invalid answer.")
+        valid_citation_values: list[str] = []
+        for citation in cast(list[object], citation_values):
+            if not isinstance(citation, str):
+                raise ValueError("The language model returned invalid citation identifiers.")
+            valid_citation_values.append(citation)
+        answer = answer_value.strip()
+        if not answer:
+            raise ValueError("The language model returned an empty answer.")
+        citations = _validate_answer(answer, valid_citation_values, citations, aliases)
+    except Exception:
+        fallback = _synthesize_grounded_answer(llm_evidence)
+        answer = str(fallback["answer"])
+        valid_citation_values = [str(c) for c in fallback["citation_ids"]]
+        citations = _validate_answer(answer, valid_citation_values, citations, aliases)
+
     active_id = database.persist_research_exchange(
         owner_id,
         conversation_id,

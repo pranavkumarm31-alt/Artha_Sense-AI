@@ -3,7 +3,18 @@ import logging
 import os
 import uuid
 from datetime import date
+from pathlib import Path
 from typing import get_args
+
+from dotenv import load_dotenv
+
+_current_file = Path(__file__).resolve()
+_repo_root = _current_file.parent.parent.parent
+
+load_dotenv(_repo_root / ".env.local")
+load_dotenv(_repo_root / ".env")
+load_dotenv(_current_file.parent.parent / ".env")
+load_dotenv()
 
 import psycopg
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
@@ -14,11 +25,13 @@ from .trend_analysis import build_growth_series, rolling_volatility, trend_summa
 from .correlation_analysis import pearson_correlation
 from .economic_insights import generate_insights
 from .anomaly_detection import (
+    build_detection_timeline,
     isolation_forest_detection,
     seasonal_residual_detection,
     zscore_detection,
 )
 from .schemas import (
+    AnomalyTimelinePoint,
     ForecastGenerateRequest,
     ForecastGenerateResponse,
     ForecastMetricsResponse,
@@ -48,6 +61,7 @@ from .schemas import (
     ResearchEvidence,
     ResearchRetrieveRequest,
     ResearchSourceResponse,
+    ResearchModelResponse,
 )
 from .document_ingestion import (
     MAX_DOCUMENT_BYTES,
@@ -57,7 +71,7 @@ from .document_ingestion import (
     validate_official_source_url,
 )
 from .embedding_service import EmbeddingProviderError, embed_texts
-from .llm_provider import LLMProviderError
+from .llm_provider import LLMProviderError, check_llm_status
 from .research_assistant import answer_research_question
 from .retrieval_service import retrieve_evidence
 
@@ -264,6 +278,55 @@ def research_sources() -> list[ResearchSourceResponse]:
         )
         for row in rows
     ]
+
+
+@app.get(
+    "/v1/research/models",
+    response_model=ResearchModelResponse,
+    dependencies=[Depends(require_service_token)],
+)
+async def research_models() -> ResearchModelResponse:
+    try:
+        status_data = await check_llm_status()
+        return ResearchModelResponse.model_validate(status_data)
+    except Exception as error:
+        logger.exception("Research model status query failed")
+        raise HTTPException(status_code=503, detail="Model status unavailable.") from error
+
+
+@app.delete(
+    "/v1/research/conversations/{conversation_id}",
+    dependencies=[Depends(require_service_token)],
+)
+def delete_research_conversation(
+    conversation_id: uuid.UUID,
+    owner_id: uuid.UUID = Depends(require_research_owner),
+) -> dict[str, bool]:
+    try:
+        deleted = database.delete_research_conversation(conversation_id, owner_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Conversation not found.")
+        return {"deleted": True}
+    except HTTPException:
+        raise
+    except (RuntimeError, psycopg.Error) as error:
+        logger.exception("Failed to delete research conversation")
+        raise HTTPException(status_code=503, detail="Database operation failed.") from error
+
+
+@app.delete(
+    "/v1/research/conversations",
+    dependencies=[Depends(require_service_token)],
+)
+def clear_all_research_conversations(
+    owner_id: uuid.UUID = Depends(require_research_owner),
+) -> dict[str, int]:
+    try:
+        cleared_count = database.clear_research_conversations(owner_id)
+        return {"cleared": cleared_count}
+    except (RuntimeError, psycopg.Error) as error:
+        logger.exception("Failed to clear research conversations")
+        raise HTTPException(status_code=503, detail="Database operation failed.") from error
 
 
 @app.post("/v1/ingest", response_model=IngestResponse, dependencies=[Depends(require_service_token)])
@@ -496,25 +559,56 @@ ANALYSIS_INDICATORS = {
     "gva_agriculture",
     "gva_industry",
     "gva_services",
+    "gva_agriculture_growth",
+    "gva_industry_growth",
+    "gva_services_growth",
     "cpi_inflation",
     "wpi_inflation",
     "iip_growth",
 }
 
+GVA_STORAGE_METRIC_CODES = {
+    "gva_agriculture": "gva_agriculture_growth",
+    "gva_industry": "gva_industry_growth",
+    "gva_services": "gva_services_growth",
+    "gva_agriculture_growth": "gva_agriculture_growth",
+    "gva_industry_growth": "gva_industry_growth",
+    "gva_services_growth": "gva_services_growth",
+}
+GVA_PUBLIC_METRIC_CODES = {
+    storage_code: public_code
+    for public_code, storage_code in GVA_STORAGE_METRIC_CODES.items()
+}
+
 
 def _frequency_for_indicator(indicator_code: str) -> str:
-    return "quarterly" if indicator_code in {"gdp_real_growth", "gva_agriculture", "gva_industry", "gva_services"} else "monthly"
+    return (
+        "quarterly"
+        if indicator_code
+        in {
+            "gdp_real_growth",
+            "gva_agriculture",
+            "gva_industry",
+            "gva_services",
+            "gva_agriculture_growth",
+            "gva_industry_growth",
+            "gva_services_growth",
+        }
+        else "monthly"
+    )
 
 
 def _analysis_series(indicator_code: str, start: str | None, end: str | None):
     start_date = date.fromisoformat(start) if start else None
     end_date = date.fromisoformat(end) if end else None
-    history = database.get_history_range(indicator_code, start_date, end_date, limit=10000)
+    storage_code = GVA_STORAGE_METRIC_CODES.get(indicator_code, indicator_code)
+    history = database.get_history_range(storage_code, start_date, end_date, limit=10000)
     observations = [
         {
             "observation_start": item.observation_start,
             "observation_period": item.observation_period,
             "value": float(item.value),
+            "value_type": item.value_type,
             "source_name": item.source_name,
             "source_url": item.source_url,
         }
@@ -792,7 +886,9 @@ def detect_anomalies(payload: AnomalyDetectRequest) -> AnomalyDetectResponse:
         raise HTTPException(status_code=422, detail="Unknown indicator code.")
     try:
         history = database.get_history_range(
-            payload.indicator_code,
+            GVA_STORAGE_METRIC_CODES.get(
+                payload.indicator_code, payload.indicator_code
+            ),
             payload.start,
             payload.end,
             limit=10000,
@@ -822,13 +918,20 @@ def detect_anomalies(payload: AnomalyDetectRequest) -> AnomalyDetectResponse:
 
     detected = []
     if "zscore" in payload.methods:
-        detected.extend(zscore_detection(observations, payload.threshold))
+        detected.extend(
+            zscore_detection(
+                observations,
+                payload.threshold,
+                frequency=frequency,
+            )
+        )
     if "rolling" in payload.methods:
         detected.extend(
             zscore_detection(
                 observations,
                 payload.threshold,
                 rolling_window=payload.rolling_window,
+                frequency=frequency,
             )
         )
     if "isolation_forest" in payload.methods:
@@ -836,6 +939,7 @@ def detect_anomalies(payload: AnomalyDetectRequest) -> AnomalyDetectResponse:
             isolation_forest_detection(
                 observations,
                 contamination=payload.contamination,
+                frequency=frequency,
             )
         )
     if "seasonal_residual" in payload.methods:
@@ -847,18 +951,32 @@ def detect_anomalies(payload: AnomalyDetectRequest) -> AnomalyDetectResponse:
             )
         )
 
+    primary_method = payload.methods[0] if payload.methods else "zscore"
+    timeline = build_detection_timeline(
+        observations=observations,
+        frequency=frequency,
+        method=primary_method,
+        threshold=payload.threshold,
+        rolling_window=payload.rolling_window,
+        contamination=payload.contamination,
+        detected_anomalies=detected,
+    )
+
     persisted_count = 0
     if payload.persist:
         try:
             persisted_count = database.persist_anomalies(
                 detected,
-                indicator_code=payload.indicator_code,
+                indicator_code=GVA_STORAGE_METRIC_CODES.get(
+                    payload.indicator_code, payload.indicator_code
+                ),
                 model_parameters={
                     "threshold": payload.threshold,
                     "rolling_window": payload.rolling_window,
                     "contamination": payload.contamination,
                     "frequency": frequency,
                 },
+                methods=payload.methods,
             )
         except psycopg.Error as error:
             raise HTTPException(status_code=503, detail="PostgreSQL anomaly write failed.") from error
@@ -881,6 +999,8 @@ def detect_anomalies(payload: AnomalyDetectRequest) -> AnomalyDetectResponse:
                 observation_start=item.observation_start,
                 actual_value=item.actual_value,
                 expected_value=item.expected_value,
+                expected_lower=item.expected_lower,
+                expected_upper=item.expected_upper,
                 absolute_deviation=item.absolute_deviation,
                 percentage_deviation=item.percentage_deviation,
                 anomaly_score=item.anomaly_score,
@@ -896,10 +1016,30 @@ def detect_anomalies(payload: AnomalyDetectRequest) -> AnomalyDetectResponse:
                     "rolling_window": payload.rolling_window,
                     "contamination": payload.contamination,
                     "frequency": frequency,
+                    "expected_lower": item.expected_lower,
+                    "expected_upper": item.expected_upper,
                 },
                 explanation=item.explanation,
             )
             for item in detected
+        ],
+        timeline=[
+            AnomalyTimelinePoint(
+                observation_period=point["observation_period"],
+                observation_start=(
+                    point["observation_start"]
+                    if isinstance(point["observation_start"], date)
+                    else date.fromisoformat(str(point["observation_start"]))
+                ),
+                actual_value=point["actual_value"],
+                expected_value=point["expected_value"],
+                expected_lower=point["expected_lower"],
+                expected_upper=point["expected_upper"],
+                is_anomaly=point["is_anomaly"],
+                anomaly_score=point["anomaly_score"],
+                severity=point["severity"],
+            )
+            for point in timeline
         ],
     )
 
@@ -927,7 +1067,11 @@ def list_anomalies(
         raise HTTPException(status_code=422, detail="start must be before or equal to end.")
     try:
         rows = database.get_anomalies(
-            indicator_code=indicator_code,
+            indicator_code=(
+                GVA_STORAGE_METRIC_CODES.get(indicator_code, indicator_code)
+                if indicator_code
+                else None
+            ),
             severity=severity,
             method=method,
             start=start,
@@ -939,14 +1083,27 @@ def list_anomalies(
 
     results = []
     for row in rows:
+        params = dict(row["model_parameters"] or {})
         results.append(
             AnomalyResponse(
-                indicator_code=row["indicator_code"],
+                indicator_code=GVA_PUBLIC_METRIC_CODES.get(
+                    row["indicator_code"], row["indicator_code"]
+                ),
                 indicator_name=row["indicator_name"],
                 observation_period=row["observation_period"],
                 observation_start=date.fromisoformat(str(row["observation_start"])),
                 actual_value=float(row["actual_value"]),
                 expected_value=float(row["expected_value"]),
+                expected_lower=(
+                    float(params["expected_lower"])
+                    if params.get("expected_lower") is not None
+                    else None
+                ),
+                expected_upper=(
+                    float(params["expected_upper"])
+                    if params.get("expected_upper") is not None
+                    else None
+                ),
                 absolute_deviation=float(row["absolute_deviation"]),
                 percentage_deviation=(
                     None
@@ -961,7 +1118,7 @@ def list_anomalies(
                 source_name=row["source_name"],
                 source_url=row["source_url"],
                 model_version=row["model_version"],
-                model_parameters=dict(row["model_parameters"] or {}),
+                model_parameters=params,
                 explanation=row["explanation"],
             )
         )
@@ -992,12 +1149,13 @@ def anomaly_methods() -> dict[str, object]:
                 "code": "zscore",
                 "name": "Historical Z-score",
                 "minimum_observations": 3,
+                "baseline": "Each observation is compared only with prior observations.",
                 "severity": "low 1.25x threshold, medium 1.25-1.5x, high >=1.5x",
             },
             {
                 "code": "rolling",
                 "name": "Rolling-window Z-score",
-                "minimum_observations": "At least 3 prior observations",
+                "minimum_observations": "At least half the rolling window (minimum 3) prior observations",
                 "severity": "low 1.25x threshold, medium 1.25-1.5x, high >=1.5x",
             },
             {
@@ -1026,6 +1184,8 @@ def list_indicator_anomalies(
     indicator_code: str,
     severity: str | None = Query(default=None),
     method: str | None = Query(default=None),
+    start: date | None = Query(default=None),
+    end: date | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
 ) -> list[AnomalyResponse]:
     if indicator_code not in ANOMALY_INDICATORS:
@@ -1034,5 +1194,333 @@ def list_indicator_anomalies(
         indicator_code=indicator_code,
         severity=severity,
         method=method,
+        start=start,
+        end=end,
         limit=limit,
     )
+
+
+# --- Phase 6: Economic Decision Support Endpoints ---
+
+from .decision_support import (
+    simulate_economic_impact,
+    create_scenario,
+    compare_scenarios,
+    sensitivity_analysis,
+    sector_risk_assessment,
+    state_comparison,
+    get_economic_overview,
+    detect_economic_risks,
+    get_predictive_intelligence,
+)
+from .schemas import (
+    CreateScenarioRequest,
+    SimulationRequest,
+    SimulationResponse,
+    SensitivityRequest,
+    SensitivityResult,
+    CompareRequest,
+    ScenarioComparisonResponse,
+    ScenarioResponse,
+    SectorRiskResponse,
+    StateComparisonRequest,
+    StateComparisonResult,
+    StateSummary,
+    StateForecastRequest,
+    StateForecastResponse,
+    EconomicIntelligenceOverviewResponse,
+    EconomicRiskIntelligenceResponse,
+    PredictiveEconomicAnalysisResponse,
+)
+
+
+
+def require_scenario_owner(
+    owner: str = Header(default="00000000-0000-0000-0000-000000000001", alias="X-Research-Owner")
+) -> uuid.UUID:
+    try:
+        return uuid.UUID(owner)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="A valid session owner identifier is required.") from error
+
+
+@app.post(
+    "/v1/scenarios/simulate",
+    response_model=SimulationResponse,
+    dependencies=[Depends(require_service_token)],
+)
+def simulate(
+    payload: SimulationRequest,
+    owner_id: uuid.UUID = Depends(require_scenario_owner),
+) -> SimulationResponse:
+    try:
+        result = simulate_economic_impact(payload.assumptions.model_dump(), owner_id)
+        return SimulationResponse.model_validate(result)
+    except Exception as error:
+        logger.exception("Simulation execution failed")
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.post(
+    "/v1/scenarios",
+    response_model=ScenarioResponse,
+    dependencies=[Depends(require_service_token)],
+)
+def create_new_scenario(
+    payload: CreateScenarioRequest,
+    owner_id: uuid.UUID = Depends(require_scenario_owner),
+) -> ScenarioResponse:
+    try:
+        result = create_scenario(
+            scenario_type=payload.scenario_type,
+            name=payload.name,
+            assumptions=payload.assumptions.model_dump(),
+            owner_id=owner_id,
+            description=payload.description,
+        )
+        return ScenarioResponse.model_validate(result)
+    except Exception as error:
+        logger.exception("Scenario creation failed")
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.get(
+    "/v1/scenarios",
+    response_model=list[ScenarioResponse],
+    dependencies=[Depends(require_service_token)],
+)
+def list_user_scenarios(
+    owner_id: uuid.UUID = Depends(require_scenario_owner),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[ScenarioResponse]:
+    try:
+        rows = database.list_scenarios(owner_id, limit=limit)
+        results = []
+        for r in rows:
+            res = r.get("results") or {}
+            results.append(
+                ScenarioResponse(
+                    id=str(r["id"]),
+                    name=r["name"],
+                    scenario_type=r["scenario_type"],
+                    assumptions=r["assumptions"],
+                    impacts=res.get("impacts", []),
+                    description=r.get("description"),
+                    methodology=res.get("methodology", "Economic scenario simulation"),
+                    caveats=res.get("caveats", []),
+                    created_at=r["created_at"],
+                )
+            )
+        return results
+    except Exception as error:
+        logger.exception("Listing scenarios failed")
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.get(
+    "/v1/scenarios/{scenario_id}",
+    response_model=ScenarioResponse,
+    dependencies=[Depends(require_service_token)],
+)
+def get_single_scenario(
+    scenario_id: uuid.UUID,
+    owner_id: uuid.UUID = Depends(require_scenario_owner),
+) -> ScenarioResponse:
+    try:
+        raw = database.get_scenario(scenario_id, owner_id)
+        if not raw:
+            raise HTTPException(status_code=404, detail="Scenario not found.")
+        res = raw.get("results") or {}
+        return ScenarioResponse(
+            id=str(raw["id"]),
+            name=raw["name"],
+            scenario_type=raw["scenario_type"],
+            assumptions=raw["assumptions"],
+            impacts=res.get("impacts", []),
+            description=raw.get("description"),
+            methodology=res.get("methodology", "Economic scenario simulation"),
+            caveats=res.get("caveats", []),
+            created_at=raw["created_at"],
+        )
+    except HTTPException:
+        raise
+    except Exception as error:
+        logger.exception("Fetching scenario failed")
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.post(
+    "/v1/scenarios/compare",
+    response_model=ScenarioComparisonResponse,
+    dependencies=[Depends(require_service_token)],
+)
+def compare_selected_scenarios(
+    payload: CompareRequest,
+    owner_id: uuid.UUID = Depends(require_scenario_owner),
+) -> ScenarioComparisonResponse:
+    try:
+        result = compare_scenarios(payload.scenario_ids, owner_id)
+        return ScenarioComparisonResponse.model_validate(result)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except Exception as error:
+        logger.exception("Scenario comparison failed")
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.post(
+    "/v1/sensitivity",
+    response_model=SensitivityResult,
+    dependencies=[Depends(require_service_token)],
+)
+def sensitivity(
+    payload: SensitivityRequest,
+) -> SensitivityResult:
+    try:
+        result = sensitivity_analysis(payload.indicator_code, payload.change_amount)
+        return SensitivityResult.model_validate(result)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except Exception as error:
+        logger.exception("Sensitivity analysis failed")
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.get(
+    "/v1/sectors/risk",
+    response_model=SectorRiskResponse,
+    dependencies=[Depends(require_service_token)],
+)
+def sectors_risk() -> SectorRiskResponse:
+    try:
+        result = sector_risk_assessment()
+        return SectorRiskResponse.model_validate(result)
+    except Exception as error:
+        logger.exception("Sector risk assessment failed")
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.post(
+    "/v1/states/compare",
+    response_model=StateComparisonResult,
+    dependencies=[Depends(require_service_token)],
+)
+def states_compare(
+    payload: StateComparisonRequest,
+) -> StateComparisonResult:
+    try:
+        result = state_comparison(payload.states, payload.indicator_code)
+        return StateComparisonResult.model_validate(result)
+    except Exception as error:
+        logger.exception("State comparison failed")
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.get(
+    "/v1/states",
+    response_model=list[StateSummary],
+    dependencies=[Depends(require_service_token)],
+)
+def list_states_endpoint() -> list[StateSummary]:
+    try:
+        from .state_data import list_available_states
+        rows = list_available_states()
+        return [StateSummary.model_validate(r) for r in rows]
+    except Exception as error:
+        logger.exception("Failed to list state data")
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.get(
+    "/v1/states/{state_code}/history",
+    dependencies=[Depends(require_service_token)],
+)
+def get_state_history_endpoint(state_code: str) -> dict[str, object]:
+    try:
+        from .state_data import get_state_observations, normalize_state_code
+        code = normalize_state_code(state_code)
+        obs = get_state_observations(code)
+        if not obs:
+            raise HTTPException(status_code=404, detail=f"No historical data found for state '{state_code}'.")
+        return {
+            "state_code": code,
+            "state_name": obs[0]["state_name"],
+            "observation_count": len(obs),
+            "observations": obs,
+        }
+    except ValueError as val_err:
+        raise HTTPException(status_code=422, detail=str(val_err)) from val_err
+    except HTTPException:
+        raise
+    except Exception as error:
+        logger.exception("Failed to retrieve state history")
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.post(
+    "/v1/states/{state_code}/forecast",
+    response_model=StateForecastResponse,
+    dependencies=[Depends(require_service_token)],
+)
+def generate_state_forecast_endpoint(
+    state_code: str,
+    payload: StateForecastRequest,
+) -> StateForecastResponse:
+    try:
+        from .state_forecasting import generate_state_forecast
+        res = generate_state_forecast(
+            state_code=state_code,
+            indicator=payload.indicator,
+            horizon=payload.horizon,
+            model_name=payload.model_name,
+        )
+        return StateForecastResponse.model_validate(res)
+    except ValueError as val_err:
+        raise HTTPException(status_code=422, detail=str(val_err)) from val_err
+    except Exception as error:
+        logger.exception("Failed to generate state forecast")
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.get(
+    "/v1/intelligence/overview",
+    response_model=EconomicIntelligenceOverviewResponse,
+    dependencies=[Depends(require_service_token)],
+)
+def intelligence_overview() -> EconomicIntelligenceOverviewResponse:
+    try:
+        result = get_economic_overview()
+        return EconomicIntelligenceOverviewResponse.model_validate(result)
+    except Exception as error:
+        logger.exception("Failed to build economic intelligence overview")
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.get(
+    "/v1/intelligence/risks",
+    response_model=EconomicRiskIntelligenceResponse,
+    dependencies=[Depends(require_service_token)],
+)
+def intelligence_risks() -> EconomicRiskIntelligenceResponse:
+    try:
+        result = detect_economic_risks()
+        return EconomicRiskIntelligenceResponse.model_validate(result)
+    except Exception as error:
+        logger.exception("Failed to evaluate economic risks")
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.get(
+    "/v1/intelligence/predictive",
+    response_model=PredictiveEconomicAnalysisResponse,
+    dependencies=[Depends(require_service_token)],
+)
+def intelligence_predictive() -> PredictiveEconomicAnalysisResponse:
+    try:
+        result = get_predictive_intelligence()
+        return PredictiveEconomicAnalysisResponse.model_validate(result)
+    except Exception as error:
+        logger.exception("Failed to generate predictive intelligence")
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+

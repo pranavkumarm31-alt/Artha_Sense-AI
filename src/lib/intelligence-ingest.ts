@@ -59,15 +59,18 @@ interface Observation {
 
 function monthStart(year: string, month: string): string {
   const monthNumber = getMonthIndex(month) + 1;
+
   if (!/^\d{4}$/.test(year) || monthNumber < 1 || monthNumber > 12) {
     throw new Error(`Invalid monthly observation period: ${month} ${year}`);
   }
+
   return `${year}-${String(monthNumber).padStart(2, "0")}-01`;
 }
 
 function quarterStart(year: string, quarter: string): string {
   const startYear = Number(year.slice(0, 4));
   const quarterNumber = Number(quarter.slice(1));
+
   if (
     !/^\d{4}-\d{2}$/.test(year) ||
     !Number.isInteger(quarterNumber) ||
@@ -76,9 +79,11 @@ function quarterStart(year: string, quarter: string): string {
   ) {
     throw new Error(`Invalid quarterly observation period: ${quarter} FY ${year}`);
   }
+
   const zeroBasedMonth = 3 + (quarterNumber - 1) * 3;
   const calendarYear = startYear + Math.floor(zeroBasedMonth / 12);
   const month = (zeroBasedMonth % 12) + 1;
+
   return `${calendarYear}-${String(month).padStart(2, "0")}-01`;
 }
 
@@ -102,7 +107,9 @@ function makeObservation(
   },
   frequency: "monthly" | "quarterly"
 ): Observation | null {
-  if (metric.value === null || !Number.isFinite(metric.value)) return null;
+  if (metric.value === null || !Number.isFinite(metric.value)) {
+    return null;
+  }
 
   return {
     source_key: source.sourceKey,
@@ -133,7 +140,7 @@ export function buildIngestionPayload(
 
   for (const source of sources) {
     switch (source.sourceKey) {
-      case "nas":
+      case "nas": {
         for (const point of source.data) {
           const period = {
             label: point.period,
@@ -141,11 +148,13 @@ export function buildIngestionPayload(
             fiscalYear: point.year,
             quarter: point.quarter,
           };
+
           const common = {
             fiscalYear: point.year,
             quarter: point.quarter,
             estimateStatus: point.estimateStatus,
           };
+
           const metrics = [
             {
               code: "gdp_real_growth",
@@ -178,7 +187,9 @@ export function buildIngestionPayload(
               valueType: "calculated" as const,
               unit: "%",
               baseYear: "2011-12",
-              metadata: { calculation: "growth from official constant-price GVA levels" },
+              metadata: {
+                calculation: "growth from official constant-price GVA levels",
+              },
             },
             {
               code: "gva_services_growth",
@@ -187,9 +198,12 @@ export function buildIngestionPayload(
               valueType: "calculated" as const,
               unit: "%",
               baseYear: "2011-12",
-              metadata: { calculation: "growth from official constant-price GVA levels" },
+              metadata: {
+                calculation: "growth from official constant-price GVA levels",
+              },
             },
           ];
+
           observations.push(
             ...metrics
               .map((metric) =>
@@ -204,7 +218,11 @@ export function buildIngestionPayload(
           );
         }
         break;
-      case "cpi":
+      }
+
+      case "cpi": {
+        console.log("[CPI INGEST] Fetched records:", source.data.length);
+
         for (const point of source.data) {
           const period = {
             label: point.period,
@@ -212,6 +230,7 @@ export function buildIngestionPayload(
             fiscalYear: point.fiscalYear,
             month: getMonthIndex(point.month) + 1,
           };
+
           const metrics = [
             {
               code: "cpi_general_index",
@@ -231,17 +250,32 @@ export function buildIngestionPayload(
                   : ("official" as const),
               unit: "%",
               baseYear: "2024",
-              metadata: { source: point.inflationSource },
+              metadata: {
+                source: point.inflationSource,
+              },
             },
           ];
-          observations.push(
-            ...metrics
-              .map((metric) => makeObservation(source, period, metric, "monthly"))
-              .filter((value): value is Observation => value !== null)
-          );
+
+          for (const metric of metrics) {
+            const result = makeObservation(source, period, metric, "monthly");
+
+            if (result === null) {
+              console.log("[CPI REJECTED]", {
+                period: point.period,
+                year: point.year,
+                month: point.month,
+                metric: metric.code,
+                value: metric.value,
+              });
+            } else {
+              observations.push(result);
+            }
+          }
         }
         break;
-      case "wpi":
+      }
+
+      case "wpi": {
         for (const point of source.data) {
           const period = {
             label: point.period,
@@ -249,6 +283,7 @@ export function buildIngestionPayload(
             fiscalYear: point.fiscalYear,
             month: getMonthIndex(point.month) + 1,
           };
+
           const metrics = [
             {
               code: "wpi_overall_index",
@@ -265,9 +300,12 @@ export function buildIngestionPayload(
               valueType: "calculated" as const,
               unit: "%",
               baseYear: "2022-23",
-              metadata: { calculation: "same calendar month in prior year" },
+              metadata: {
+                calculation: "same calendar month in prior year",
+              },
             },
           ];
+
           observations.push(
             ...metrics
               .map((metric) => makeObservation(source, period, metric, "monthly"))
@@ -275,7 +313,9 @@ export function buildIngestionPayload(
           );
         }
         break;
-      case "iip":
+      }
+
+      case "iip": {
         for (const point of source.data) {
           const period = {
             label: point.period,
@@ -283,12 +323,8 @@ export function buildIngestionPayload(
             fiscalYear: point.fiscalYear,
             month: getMonthIndex(point.month) + 1,
           };
-          const metrics: Array<{
-            code: string;
-            name: string;
-            value: number | null;
-            unit: string;
-          }> = [
+
+          const metrics = [
             {
               code: "iip_general_index",
               name: "IIP General index",
@@ -313,19 +349,29 @@ export function buildIngestionPayload(
               value: point.iipElectricity,
               unit: "index",
             },
-            { code: "iip_growth", name: "IIP growth", value: point.growthRate, unit: "%" },
+            {
+              code: "iip_growth",
+              name: "IIP growth",
+              value: point.growthRate,
+              unit: "%",
+            },
           ].map((metric) => ({
             ...metric,
             valueType: "official" as const,
             baseYear: "2011-12",
           }));
+
           observations.push(
             ...metrics
               .map((metric) =>
                 makeObservation(
                   source,
                   period,
-                  { ...metric, valueType: "official", baseYear: "2011-12" },
+                  {
+                    ...metric,
+                    valueType: "official",
+                    baseYear: "2011-12",
+                  },
                   "monthly"
                 )
               )
@@ -333,12 +379,22 @@ export function buildIngestionPayload(
           );
         }
         break;
+      }
     }
   }
 
   if (observations.length === 0) {
     throw new Error("No numeric official observations were available to archive.");
   }
+
+  const cpiObservations = observations.filter((item) => item.metric_code === "cpi_inflation");
+
+  console.log("[CPI INGEST] CPI observations before deduplication:", cpiObservations.length);
+
+  console.log(
+    "[CPI INGEST] CPI periods before deduplication:",
+    cpiObservations.map((item) => item.observation_period)
+  );
 
   const uniqueObservations = [
     ...new Map(
@@ -352,6 +408,17 @@ export function buildIngestionPayload(
       first.source_key.localeCompare(second.source_key) ||
       first.metric_code.localeCompare(second.metric_code) ||
       first.observation_start.localeCompare(second.observation_start)
+  );
+
+  const uniqueCpiObservations = uniqueObservations.filter(
+    (item) => item.metric_code === "cpi_inflation"
+  );
+
+  console.log("[CPI INGEST] CPI observations after deduplication:", uniqueCpiObservations.length);
+
+  console.log(
+    "[CPI INGEST] CPI periods after deduplication:",
+    uniqueCpiObservations.map((item) => item.observation_period)
   );
 
   return {

@@ -139,7 +139,7 @@ export function ForecastDashboard() {
 
   return (
     <div className="space-y-6">
-      <section className="glass-card rounded-2xl p-5">
+      <section className="bg-surface-1 border border-border rounded-lg shadow-sm p-5">
         <div className="grid gap-4 md:grid-cols-[1fr_1fr_1fr_auto] md:items-end">
           <label className="text-xs font-semibold text-slate-500 dark:text-slate-400">
             Economic indicator
@@ -200,7 +200,7 @@ export function ForecastDashboard() {
         </div>
       )}
 
-      <section className="glass-card rounded-2xl p-5">
+      <section className="bg-surface-1 border border-border rounded-lg shadow-sm p-5">
         <div className="mb-4">
           <h3 className="text-base font-bold text-slate-900 dark:text-white">
             Historical vs Forecast
@@ -254,7 +254,7 @@ export function ForecastDashboard() {
       </section>
 
       <div className="grid gap-6 lg:grid-cols-2">
-        <section className="glass-card rounded-2xl p-5">
+        <section className="bg-surface-1 border border-border rounded-lg shadow-sm p-5">
           <h3 className="text-base font-bold text-slate-900 dark:text-white">Forecast summary</h3>
           {result ? (
             <div className="mt-4 space-y-2 text-sm">
@@ -286,7 +286,7 @@ export function ForecastDashboard() {
           )}
         </section>
 
-        <section className="glass-card rounded-2xl p-5">
+        <section className="bg-surface-1 border border-border rounded-lg shadow-sm p-5">
           <h3 className="text-base font-bold text-slate-900 dark:text-white">Model performance</h3>
           {comparison.length > 0 ? (
             <div className="mt-3 overflow-x-auto">
@@ -329,7 +329,7 @@ export function ForecastDashboard() {
         </section>
       </div>
 
-      <section className="glass-card rounded-2xl p-5">
+      <section className="bg-surface-1 border border-border rounded-lg shadow-sm p-5">
         <h3 className="text-base font-bold text-slate-900 dark:text-white">Methodology</h3>
         <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
           Chronological rolling-origin validation prevents future observations from entering

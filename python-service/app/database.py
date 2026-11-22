@@ -12,6 +12,16 @@ from psycopg.types.json import Jsonb
 from .schemas import IngestRequest, StoredObservation
 
 
+from dotenv import load_dotenv
+
+_current_file = Path(__file__).resolve()
+_repo_root = _current_file.parent.parent.parent
+
+load_dotenv(_repo_root / ".env.local")
+load_dotenv(_repo_root / ".env")
+load_dotenv(_current_file.parent.parent / ".env")
+load_dotenv()
+
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 
 
@@ -27,7 +37,23 @@ def connect() -> psycopg.Connection[Any]:
     timeout = int(os.getenv("DATABASE_CONNECT_TIMEOUT_SECONDS", "5"))
     if timeout < 1:
         raise ValueError("DATABASE_CONNECT_TIMEOUT_SECONDS must be at least one second.")
-    return psycopg.connect(database_url, row_factory=dict_row, connect_timeout=timeout)
+    try:
+        return psycopg.connect(database_url, row_factory=dict_row, connect_timeout=timeout)
+    except Exception as primary_error:
+        # Fallback between 55432 and 5432 if local postgres port differs
+        if ":55432/" in database_url:
+            fallback_url = database_url.replace(":55432/", ":5432/")
+            try:
+                return psycopg.connect(fallback_url, row_factory=dict_row, connect_timeout=2)
+            except Exception:
+                pass
+        elif ":5432/" in database_url:
+            fallback_url = database_url.replace(":5432/", ":55432/")
+            try:
+                return psycopg.connect(fallback_url, row_factory=dict_row, connect_timeout=2)
+            except Exception:
+                pass
+        raise primary_error
 
 
 def migrate() -> list[str]:
@@ -228,12 +254,19 @@ def get_history(metric_code: str, limit: int = 1000) -> list[StoredObservation]:
             JOIN economic_indicators i ON i.id = o.indicator_id
             JOIN data_sources ds ON ds.id = o.source_id
             WHERE i.metric_code = %s
-            ORDER BY o.observation_start ASC
+            ORDER BY o.observation_start ASC, o.id DESC
             LIMIT %s
             """,
             (metric_code, limit),
         ).fetchall()
-    return [StoredObservation.model_validate(row) for row in rows]
+    seen_dates: set[date] = set()
+    unique_rows = []
+    for row in rows:
+        obs_date = row["observation_start"]
+        if obs_date not in seen_dates:
+            seen_dates.add(obs_date)
+            unique_rows.append(row)
+    return [StoredObservation.model_validate(row) for row in unique_rows]
 
 
 def get_history_range(
@@ -263,12 +296,19 @@ def get_history_range(
             JOIN economic_indicators i ON i.id = o.indicator_id
             JOIN data_sources ds ON ds.id = o.source_id
             WHERE {' AND '.join(clauses)}
-            ORDER BY o.observation_start ASC
+            ORDER BY o.observation_start ASC, o.id DESC
             LIMIT %s
             """,
             tuple(parameters),
         ).fetchall()
-    return [StoredObservation.model_validate(row) for row in rows]
+    seen_dates: set[date] = set()
+    unique_rows = []
+    for row in rows:
+        obs_date = row["observation_start"]
+        if obs_date not in seen_dates:
+            seen_dates.add(obs_date)
+            unique_rows.append(row)
+    return [StoredObservation.model_validate(row) for row in unique_rows]
 
 
 def persist_analysis(
@@ -314,10 +354,8 @@ def persist_anomalies(
     *,
     indicator_code: str,
     model_parameters: dict[str, object],
+    methods: list[str] | None = None,
 ) -> int:
-    if not anomalies:
-        return 0
-    persisted = 0
     with connect() as connection:
         with connection.cursor() as cursor:
             indicator = cursor.execute(
@@ -330,7 +368,23 @@ def persist_anomalies(
             ).fetchone()
             if indicator is None:
                 return 0
+
+            # Clean up prior records for the specified methods to prevent duplicate or obsolete records
+            effective_methods = methods or list({getattr(a, "detection_method") for a in anomalies})
+            for m in effective_methods:
+                cursor.execute(
+                    "DELETE FROM anomaly_detections WHERE indicator_id = %s AND detection_method = %s",
+                    (indicator["id"], m),
+                )
+
+            persisted = 0
             for anomaly in anomalies:
+                params = dict(model_parameters)
+                if hasattr(anomaly, "expected_lower") and getattr(anomaly, "expected_lower") is not None:
+                    params["expected_lower"] = getattr(anomaly, "expected_lower")
+                if hasattr(anomaly, "expected_upper") and getattr(anomaly, "expected_upper") is not None:
+                    params["expected_upper"] = getattr(anomaly, "expected_upper")
+
                 cursor.execute(
                     """
                     INSERT INTO anomaly_detections
@@ -372,7 +426,7 @@ def persist_anomalies(
                         getattr(anomaly, "detected_at"),
                         getattr(anomaly, "percentage_deviation"),
                         getattr(anomaly, "model_version"),
-                        Jsonb(model_parameters),
+                        Jsonb(params),
                         getattr(anomaly, "source_key"),
                         getattr(anomaly, "source_name"),
                         getattr(anomaly, "source_url"),
@@ -1185,3 +1239,158 @@ def get_research_conversation_history(
             (conversation_id, owner_id, limit),
         ).fetchall()
     return [{"role": row["role"], "content": row["content"]} for row in reversed(rows)]
+
+
+def delete_research_conversation(conversation_id: uuid.UUID, owner_id: uuid.UUID) -> bool:
+    with connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                DELETE FROM research_messages
+                WHERE conversation_id = %s
+                  AND conversation_id IN (
+                      SELECT id FROM research_conversations WHERE id = %s AND owner_id = %s
+                  )
+                """,
+                (conversation_id, conversation_id, owner_id),
+            )
+            result = cursor.execute(
+                "DELETE FROM research_conversations WHERE id = %s AND owner_id = %s",
+                (conversation_id, owner_id),
+            )
+            return bool(result.rowcount > 0)
+
+
+def clear_research_conversations(owner_id: uuid.UUID) -> int:
+    with connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                DELETE FROM research_messages
+                WHERE conversation_id IN (
+                    SELECT id FROM research_conversations WHERE owner_id = %s
+                )
+                """,
+                (owner_id,),
+            )
+            result = cursor.execute(
+                "DELETE FROM research_conversations WHERE owner_id = %s",
+                (owner_id,),
+            )
+            return int(result.rowcount or 0)
+
+
+
+# --- Phase 6: Decision Support Database Functions ---
+
+def persist_scenario(
+    *,
+    scenario_id: uuid.UUID,
+    owner_id: uuid.UUID,
+    name: str,
+    scenario_type: str,
+    assumptions: dict[str, object],
+    results: dict[str, object],
+    description: str | None = None,
+) -> dict[str, object]:
+    with connect() as connection:
+        with connection.cursor() as cursor:
+            row = cursor.execute(
+                """
+                INSERT INTO economic_scenarios
+                    (id, owner_id, name, scenario_type, assumptions, results, description, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, now())
+                ON CONFLICT (id) DO UPDATE
+                SET name = EXCLUDED.name,
+                    scenario_type = EXCLUDED.scenario_type,
+                    assumptions = EXCLUDED.assumptions,
+                    results = EXCLUDED.results,
+                    description = EXCLUDED.description,
+                    updated_at = now()
+                RETURNING id, owner_id, name, scenario_type, assumptions, results, description, created_at, updated_at
+                """,
+                (
+                    scenario_id,
+                    owner_id,
+                    name,
+                    scenario_type,
+                    Jsonb(assumptions),
+                    Jsonb(results),
+                    description,
+                ),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError("Failed to persist scenario.")
+            return dict(row)
+
+
+def get_scenario(scenario_id: uuid.UUID, owner_id: uuid.UUID) -> dict[str, object] | None:
+    with connect() as connection:
+        row = connection.execute(
+            """
+            SELECT id, owner_id, name, scenario_type, assumptions, results, description, created_at, updated_at
+            FROM economic_scenarios
+            WHERE id = %s AND owner_id = %s
+            """,
+            (scenario_id, owner_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_scenarios(owner_id: uuid.UUID, limit: int = 50) -> list[dict[str, object]]:
+    with connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT id, owner_id, name, scenario_type, assumptions, results, description, created_at, updated_at
+            FROM economic_scenarios
+            WHERE owner_id = %s
+            ORDER BY updated_at DESC
+            LIMIT %s
+            """,
+            (owner_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def persist_comparison(
+    *,
+    comparison_id: uuid.UUID,
+    owner_id: uuid.UUID,
+    name: str,
+    scenario_ids: list[uuid.UUID],
+    results: dict[str, object],
+) -> dict[str, object]:
+    with connect() as connection:
+        with connection.cursor() as cursor:
+            row = cursor.execute(
+                """
+                INSERT INTO scenario_comparisons
+                    (id, owner_id, name, scenario_ids, comparison_results)
+                VALUES (%s, %s, %s, %s, %s)
+                RETURNING id, owner_id, name, scenario_ids, comparison_results, created_at
+                """,
+                (
+                    comparison_id,
+                    owner_id,
+                    name,
+                    scenario_ids,
+                    Jsonb(results),
+                ),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError("Failed to persist scenario comparison.")
+            return dict(row)
+
+
+def get_comparison(comparison_id: uuid.UUID, owner_id: uuid.UUID) -> dict[str, object] | None:
+    with connect() as connection:
+        row = connection.execute(
+            """
+            SELECT id, owner_id, name, scenario_ids, comparison_results, created_at
+            FROM scenario_comparisons
+            WHERE id = %s AND owner_id = %s
+            """,
+            (comparison_id, owner_id),
+        ).fetchone()
+        return dict(row) if row else None
+

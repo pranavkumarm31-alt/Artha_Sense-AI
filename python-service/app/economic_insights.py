@@ -8,18 +8,32 @@ from .trend_analysis import classify_trend, percentage_change, point_change
 
 Classification = Literal["positive", "negative", "neutral"]
 
+_GVA_PUBLIC_CODES = {
+    "gva_agriculture_growth": "gva_agriculture",
+    "gva_industry_growth": "gva_industry",
+    "gva_services_growth": "gva_services",
+}
+
 
 def generate_insights(
     indicator_code: str,
     observations: list[dict[str, object]],
 ) -> list[dict[str, object]]:
+    requested_indicator_code = indicator_code
+    indicator_code = _GVA_PUBLIC_CODES.get(indicator_code, indicator_code)
     ordered = sorted(observations, key=lambda row: str(row["observation_start"]))
     if len(ordered) < 2:
         return []
 
     latest = ordered[-1]
     previous = ordered[-2]
-    lag = 4 if indicator_code == "gdp_real_growth" else 12
+    quarterly_indicators = {
+        "gdp_real_growth",
+        "gva_agriculture",
+        "gva_industry",
+        "gva_services",
+    }
+    lag = 4 if indicator_code in quarterly_indicators else 12
     prior_year = ordered[-lag - 1] if len(ordered) > lag else None
 
     latest_value = float(latest["value"])
@@ -44,8 +58,13 @@ def generate_insights(
             classification = "neutral"
             direction = "been broadly stable"
         change_text = f"{abs(period_change):.2f} percentage points"
-    elif indicator_code == "gdp_real_growth":
-        indicator_label = "GDP growth"
+    elif indicator_code in quarterly_indicators:
+        indicator_label = {
+            "gdp_real_growth": "GDP growth",
+            "gva_agriculture": "Agriculture GVA growth",
+            "gva_industry": "Industry GVA growth",
+            "gva_services": "Services GVA growth",
+        }[indicator_code]
         if period_change < -0.15:
             classification = "negative"
             direction = "slowed"
@@ -83,7 +102,7 @@ def generate_insights(
     )
     return [
         {
-            "indicator_code": indicator_code,
+            "indicator_code": requested_indicator_code,
             "indicator": indicator_label,
             "observation_period": latest["observation_period"],
             "observation_start": latest["observation_start"],

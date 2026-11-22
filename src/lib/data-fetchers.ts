@@ -32,7 +32,7 @@ function makeCacheKey(dataset: string, filters: Record<string, string>): string 
 }
 
 const CACHE_KEYS = {
-  gdp: makeCacheKey("gdp-nas-v5", {
+  gdp: makeCacheKey("gdp-nas-v6", {
     base_year: "2011-12",
     series: "Current",
     frequency_code: "2",
@@ -40,9 +40,9 @@ const CACHE_KEYS = {
     quarters: "1,2,3,4",
     recentFinancialYears: String(RECENT_GDP_FINANCIAL_YEAR_COUNT),
   }),
-  cpi: makeCacheKey("cpi-v4", {
+  cpi: makeCacheKey("cpi-v5", {
     base_year: "2024",
-    series: "Current",
+    series: "Current,Back",
     level: "Group",
     state: "All India",
     sector: "Combined",
@@ -228,7 +228,10 @@ function getMetadataYears(result: Awaited<ReturnType<typeof callTool>>, dataset:
         !entry ||
         typeof entry !== "object" ||
         !("series" in entry) ||
-        String(entry.series).toLowerCase() === "current"
+        (dataset === "CPI"
+          ? String(entry.series).toLowerCase() === "current" ||
+            String(entry.series).toLowerCase() === "back"
+          : String(entry.series).toLowerCase() === "current")
     )
     .map((entry) =>
       entry && typeof entry === "object" && "year" in entry ? String(entry.year) : String(entry)
@@ -446,76 +449,61 @@ async function fetchGDPDataImpl(): Promise<GDPDataPoint[]> {
     },
     4
   );
+  const metadataYears = getMetadataYears(metadataResult, "NAS").slice(
+    0,
+    RECENT_GDP_FINANCIAL_YEAR_COUNT
+  );
 
-  const years = getMetadataYears(metadataResult, "NAS")
-    .slice(0, RECENT_GDP_FINANCIAL_YEAR_COUNT)
-    .join(",");
-  if (!years) throw new Error("MoSPI returned no recent NAS financial years.");
+  const oldestYear = metadataYears[metadataYears.length - 1];
+
+  if (!oldestYear) {
+    throw new Error("MoSPI returned no recent NAS financial years.");
+  }
+
+  // Include one additional older financial year to compensate
+  // for the latest financial year having incomplete quarterly data.
+  const oldestStartYear = Number(oldestYear.slice(0, 4));
+  const previousFinancialYear = `${oldestStartYear - 1}-${String(oldestStartYear).slice(-2)}`;
+
+  const years = [...new Set([...metadataYears, previousFinancialYear])];
+
+  if (years.length === 0) {
+    throw new Error("MoSPI returned no recent NAS financial years.");
+  }
+
+  async function fetchByFinancialYear<T>(indicatorCode: string, page: number): Promise<T[]> {
+    const results = await Promise.all(
+      years.map((year) =>
+        fetchAllPages<T>(
+          sessionId,
+          "NAS",
+          {
+            base_year: "2011-12",
+            series: "Current",
+            frequency_code: "Quarterly",
+            indicator_code: indicatorCode,
+            year,
+            quarterly_code: "1,2,3,4",
+            Format: "JSON",
+            limit: "100",
+          },
+          page
+        )
+      )
+    );
+
+    return results.flat();
+  }
 
   const [gdpGrowthResult, gvaGrowthResult, gvaLevelsResult, gdpAbsResult] = await Promise.all([
-    fetchAllPages<NASGDPGrowthRow>(
-      sessionId,
-      "NAS",
-      {
-        base_year: "2011-12",
-        series: "Current",
-        frequency_code: "Quarterly",
-        indicator_code: "22",
-        year: years,
-        quarterly_code: "1,2,3,4",
-        Format: "JSON",
-        limit: "100",
-      },
-      5
-    ),
-    fetchAllPages<NASGVAGrowthRow>(
-      sessionId,
-      "NAS",
-      {
-        base_year: "2011-12",
-        series: "Current",
-        frequency_code: "Quarterly",
-        indicator_code: "21",
-        year: years,
-        quarterly_code: "1,2,3,4",
-        Format: "JSON",
-        limit: "100",
-      },
-      6
-    ),
-    fetchAllPages<NASGVALevelRow>(
-      sessionId,
-      "NAS",
-      {
-        base_year: "2011-12",
-        series: "Current",
-        frequency_code: "Quarterly",
-        indicator_code: "1",
-        year: years,
-        quarterly_code: "1,2,3,4",
-        Format: "JSON",
-        limit: "100",
-      },
-      8
-    ),
-    fetchAllPages<NASGDPAbsoluteRow>(
-      sessionId,
-      "NAS",
-      {
-        base_year: "2011-12",
-        series: "Current",
-        frequency_code: "Quarterly",
-        indicator_code: "5",
-        year: years,
-        quarterly_code: "1,2,3,4",
-        Format: "JSON",
-        limit: "100",
-      },
-      7
-    ),
+    fetchByFinancialYear<NASGDPGrowthRow>("22", 5),
+    fetchByFinancialYear<NASGVAGrowthRow>("21", 6),
+    fetchByFinancialYear<NASGVALevelRow>("1", 8),
+    fetchByFinancialYear<NASGDPAbsoluteRow>("5", 7),
   ]);
 
   const gdpGrowthRows = gdpGrowthResult;
+
   const gvaGrowthRows = gvaGrowthResult;
   const gvaLevelRows = gvaLevelsResult;
   const gdpAbsRows = gdpAbsResult;
@@ -676,29 +664,51 @@ async function fetchCPIDataImpl(): Promise<CPIDataPoint[]> {
     RECENT_CALENDAR_YEAR_COUNT + 1
   );
   const outputYears = availableYears.slice(0, RECENT_CALENDAR_YEAR_COUNT);
+  console.log("[CPI DEBUG] Metadata years:", getMetadataYears(metadataResult, "CPI"));
+  console.log("[CPI DEBUG] Available years:", availableYears);
+  console.log("[CPI DEBUG] Output years:", outputYears);
   if (outputYears.length === 0) throw new Error("MoSPI returned no recent CPI calendar years.");
 
-  const commonFilters = {
-    base_year: "2024",
-    series: "Current",
-    state_code: getMetadataCode(metadataResult, "CPI", "state", "All India", "state_code"),
-    sector_code: getMetadataCode(metadataResult, "CPI", "sector", "Combined", "sector_code"),
-    division_code: getMetadataCode(
-      metadataResult,
-      "CPI",
-      "division",
-      "CPI (General)",
-      "division_code"
-    ),
-    limit: "100",
-    Format: "JSON",
-  };
+  const stateCode = getMetadataCode(metadataResult, "CPI", "state", "All India", "state_code");
+  const sectorCode = getMetadataCode(metadataResult, "CPI", "sector", "Combined", "sector_code");
+  const divisionCode = getMetadataCode(
+    metadataResult,
+    "CPI",
+    "division",
+    "CPI (General)",
+    "division_code"
+  );
 
-  const rows = await fetchMonthlyRows<CPIRow>(sessionId, "CPI", commonFilters, availableYears, 5);
+  const pages = await Promise.all(
+    availableYears.map((year, index) =>
+      fetchAllPages<CPIRow>(
+        sessionId,
+        "CPI",
+        {
+          base_year: "2024",
+          series: Number(year) >= 2025 ? "Current" : "Back",
+          state_code: stateCode,
+          sector_code: sectorCode,
+          division_code: divisionCode,
+          year,
+          month_code: ALL_MONTH_CODES,
+          limit: "100",
+          Format: "JSON",
+        },
+        5 + index * 10
+      )
+    )
+  );
+
+  const rows = pages.flat();
+  console.log(
+    "[CPI YEAR COUNTS]",
+    Object.groupBy(rows, (row) => String(row.year))
+  );
   const generalRows = rows.filter((row) => {
     return (
       matchesExpectedLabel(row.base_year, "2024") &&
-      matchesExpectedLabel(row.series, "Current") &&
+      matchesExpectedLabel(row.series, "Current", "Back") &&
       matchesExpectedLabel(row.state, "All India") &&
       matchesExpectedLabel(row.sector, "Combined") &&
       matchesExpectedLabel(row.division, "CPI (General)", "General")
@@ -808,11 +818,19 @@ async function fetchWPIDataImpl(): Promise<WPIDataPoint[]> {
     4
   );
 
-  const availableYears = getLatestCalendarYears(
-    getMetadataYears(metadataResult, "WPI"),
-    RECENT_CALENDAR_YEAR_COUNT + 1
-  );
-  const outputYears = availableYears.slice(0, RECENT_CALENDAR_YEAR_COUNT);
+  const metadataYears = getMetadataYears(metadataResult, "CPI");
+
+  const outputYears = getLatestCalendarYears(metadataYears, RECENT_CALENDAR_YEAR_COUNT);
+
+  // Include 2024 as a comparison year for calculating 2025 inflation.
+  const comparisonYear = String(Number(outputYears[outputYears.length - 1]) - 1);
+
+  const availableYears = [...new Set([...outputYears, comparisonYear])];
+
+  console.log("[CPI DEBUG] Metadata years:", metadataYears);
+  console.log("[CPI DEBUG] Fetch years including baseline:", availableYears);
+  console.log("[CPI DEBUG] Output years:", outputYears);
+
   if (outputYears.length === 0) throw new Error("MoSPI returned no recent WPI calendar years.");
 
   const commonFilters = {

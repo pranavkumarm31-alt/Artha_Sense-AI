@@ -1,4 +1,5 @@
 from datetime import date
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -12,6 +13,7 @@ from app.trend_analysis import (
     point_change,
     rolling_volatility,
 )
+from app.main import analysis_sectors, analysis_trends
 
 
 def test_percentage_change_handles_zero_and_missing() -> None:
@@ -89,3 +91,67 @@ def test_insights_are_derived_without_fabrication() -> None:
     assert result[0]["comparison_value"] == 4.0
     assert result[0]["magnitude"] == pytest.approx(1.0)
     assert result[0]["magnitude_unit"] == "percentage_points"
+
+
+def test_gva_analysis_uses_stored_metric_codes_and_preserves_value_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requested_codes: list[str] = []
+    history = [
+        SimpleNamespace(
+            observation_start=date(2024 + index // 4, (index % 4) * 3 + 1, 1),
+            observation_period=f"Q{index % 4 + 1} FY {2024 + index // 4}",
+            value=4.0 + index * 0.2,
+            value_type="calculated" if index == 4 else "official",
+            source_name="MoSPI",
+            source_url="https://mcp.mospi.gov.in/",
+            source_key="nas",
+            name="GVA growth",
+            frequency="quarterly",
+            unit="%",
+        )
+        for index in range(5)
+    ]
+
+    def fake_history(metric_code, *_args, **_kwargs):
+        requested_codes.append(metric_code)
+        return history
+
+    monkeypatch.setattr("app.main.database.get_history_range", fake_history)
+
+    trend = analysis_trends("gva_agriculture", None, None)
+    sectors = analysis_sectors(None, None)
+
+    assert requested_codes[0] == "gva_agriculture_growth"
+    assert set(requested_codes[1:]) == {
+        "gva_agriculture_growth",
+        "gva_industry_growth",
+        "gva_services_growth",
+    }
+    assert trend.frequency == "quarterly"
+    assert trend.latest is not None
+    assert trend.latest.value_type == "calculated"
+    assert {sector["sector"] for sector in sectors.sectors} == {
+        "Agriculture",
+        "Industry",
+        "Services",
+    }
+
+
+def test_gva_insights_compare_the_same_quarter_year_over_year() -> None:
+    observations = [
+        {
+            "observation_start": date(2024 + index // 4, (index % 4) * 3 + 1, 1),
+            "observation_period": f"Q{index % 4 + 1}",
+            "value": 2.0 + index,
+            "source_name": "MoSPI",
+            "source_url": "https://mcp.mospi.gov.in/",
+        }
+        for index in range(5)
+    ]
+
+    result = generate_insights("gva_agriculture_growth", observations)
+
+    assert result[0]["indicator"] == "Agriculture GVA growth"
+    assert result[0]["year_on_year_change"] == pytest.approx(4.0)
+    assert result[0]["classification"] == "positive"

@@ -30,6 +30,7 @@ class AnalysisPoint(TypedDict):
     observation_start: date
     observation_period: str
     value: float | None
+    value_type: str | None
     period_change: float | None
     year_on_year_change: float | None
     year_on_year_percent_change: float | None
@@ -130,7 +131,14 @@ def build_growth_series(
     observations: list[dict[str, object]],
     frequency: Frequency,
 ) -> list[AnalysisPoint]:
-    ordered = sorted(observations, key=lambda row: pd.Timestamp(str(row["observation_start"])))
+    seen: set[date] = set()
+    deduped: list[dict[str, object]] = []
+    for row in sorted(observations, key=lambda r: pd.Timestamp(str(r["observation_start"]))):
+        d = pd.Timestamp(str(row["observation_start"])).date()
+        if d not in seen:
+            seen.add(d)
+            deduped.append(row)
+    ordered = deduped
     values: list[float | None] = [
         float(row["value"]) if row["value"] is not None else None
         for row in ordered
@@ -160,11 +168,13 @@ def build_growth_series(
     result = []
     for index, row in enumerate(ordered):
         ma = ma3[index]
+        value_type = row.get("value_type")
         result.append(
             {
                 "observation_start": pd.Timestamp(str(row["observation_start"])).date(),
                 "observation_period": str(row["observation_period"]),
                 "value": values[index],
+                "value_type": value_type if isinstance(value_type, str) else None,
                 "period_change": point_changes[index],
                 "year_on_year_change": yoy_changes[index],
                 "year_on_year_percent_change": percentage_change(values[index], yoy[index]),

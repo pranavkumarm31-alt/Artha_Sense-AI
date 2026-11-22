@@ -1,7 +1,11 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
+import { AppShell } from "@/components/layout/app-shell";
+import { IndicatorDataProvider } from "@/components/providers/indicator-data-provider";
+import { SettingsProvider } from "@/components/providers/settings-provider";
 import { ThemeProvider } from "@/components/theme-provider";
+import { Toaster } from "sonner";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -14,10 +18,11 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "India Economic Dashboard | MoSPI Data",
+  title: "ArthaSense AI — Economic Intelligence & Decision Support",
   description:
-    "Track India's key economic indicators - GDP, CPI, WPI, IIP - with real-time data from the Ministry of Statistics and Programme Implementation.",
+    "Institutional macroeconomic intelligence, statistical forecasting, scenario simulation, and evidence-grounded research tracking India's official economic observations.",
   keywords: [
+    "ArthaSense AI",
     "India",
     "GDP",
     "CPI",
@@ -25,25 +30,10 @@ export const metadata: Metadata = {
     "IIP",
     "economic indicators",
     "MoSPI",
-    "Indian economy",
-    "inflation",
-    "industrial production",
+    "macroeconomic forecasting",
+    "decision support",
   ],
-  authors: [{ name: "India Economic Dashboard" }],
-  openGraph: {
-    title: "India Economic Dashboard",
-    description:
-      "Track India's key economic indicators - GDP, CPI, WPI, IIP - with real-time data from MoSPI.",
-    type: "website",
-    locale: "en_IN",
-    siteName: "India Economic Dashboard",
-  },
-  twitter: {
-    card: "summary_large_image",
-    title: "India Economic Dashboard",
-    description:
-      "Track India's key economic indicators - GDP, CPI, WPI, IIP - with real-time data from MoSPI.",
-  },
+  authors: [{ name: "ArthaSense AI" }],
   icons: {
     icon: [
       {
@@ -61,8 +51,42 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body className={`${geistSans.variable} ${geistMono.variable} antialiased`}>
-        <ThemeProvider>{children}</ThemeProvider>
+      <head>
+        {/* Blocking theme initialization script to prevent light-to-dark theme flash */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
+              (function() {
+                try {
+                  var stored = localStorage.getItem('theme');
+                  var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+                  var theme = stored === 'light' || stored === 'dark' ? stored : (prefersDark ? 'dark' : 'light');
+                  if (theme === 'dark') {
+                    document.documentElement.classList.add('dark');
+                  } else {
+                    document.documentElement.classList.remove('dark');
+                  }
+                  var settings = JSON.parse(localStorage.getItem('artha-sense-client-settings-v1') || '{}');
+                  if (settings.density === 'compact') {
+                    document.documentElement.setAttribute('data-density', 'compact');
+                  }
+                } catch (e) {}
+              })();
+            `,
+          }}
+        />
+      </head>
+      <body
+        className={`${geistSans.variable} ${geistMono.variable} antialiased min-h-screen bg-bg text-fg`}
+      >
+        <ThemeProvider>
+          <SettingsProvider>
+            <IndicatorDataProvider>
+              <AppShell>{children}</AppShell>
+              <Toaster richColors position="bottom-right" />
+            </IndicatorDataProvider>
+          </SettingsProvider>
+        </ThemeProvider>
       </body>
     </html>
   );
