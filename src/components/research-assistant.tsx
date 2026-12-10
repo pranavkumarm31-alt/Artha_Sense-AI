@@ -90,6 +90,14 @@ const SUGGESTED_PROMPTS = [
   },
 ];
 
+interface ModelInfo {
+  provider: "ollama" | "openai" | "standalone";
+  status: "connected" | "configured" | "deterministic_grounding" | "offline";
+  active_model: string;
+  available_models: string[];
+  details: { message?: string; ollama_url?: string };
+}
+
 interface ResearchAssistantProps {
   initialQuestion?: string;
 }
@@ -107,6 +115,8 @@ export function ResearchAssistant({ initialQuestion }: ResearchAssistantProps) {
   const [copiedCodeKey, setCopiedCodeKey] = useState<string | null>(null);
   const [activeCitation, setActiveCitation] = useState<Citation | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [modelInfo, setModelInfo] = useState<ModelInfo | null>(null);
+  const [expandedSources, setExpandedSources] = useState<Record<number, boolean>>({});
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -131,6 +141,16 @@ export function ResearchAssistant({ initialQuestion }: ResearchAssistantProps) {
       if (timerRef.current) clearInterval(timerRef.current);
     };
   }, [sending]);
+
+  // Load model status
+  useEffect(() => {
+    fetch("/api/research/models", { cache: "no-store" })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data && !data.error) setModelInfo(data as ModelInfo);
+      })
+      .catch(() => null);
+  }, []);
 
   // Load conversation history
   useEffect(() => {
@@ -366,9 +386,17 @@ export function ResearchAssistant({ initialQuestion }: ResearchAssistantProps) {
               )}
             </button>
             <span className="font-semibold text-fg">ArthaSense Research Agent</span>
-            <span className="text-2xs px-1.5 py-0.5 rounded bg-positive/10 text-positive border border-positive/20">
-              Grounded in MoSPI / Official Data
-            </span>
+            {modelInfo?.status === "connected" ? (
+              <span className="text-2xs px-2 py-0.5 rounded bg-positive/10 text-positive border border-positive/20 flex items-center gap-1">
+                <span className="h-1.5 w-1.5 rounded-full bg-positive animate-pulse" />
+                <span>Ollama: {modelInfo.active_model}</span>
+              </span>
+            ) : (
+              <span className="text-2xs px-2 py-0.5 rounded bg-brand/10 text-brand border border-brand/20 flex items-center gap-1">
+                <ShieldCheck className="h-3 w-3" />
+                <span>Deterministic Grounded Engine (MoSPI/RBI)</span>
+              </span>
+            )}
           </div>
 
           {messages.length > 0 && (
@@ -536,13 +564,29 @@ export function ResearchAssistant({ initialQuestion }: ResearchAssistantProps) {
                         </div>
                       )}
 
-                      {/* Citations Row */}
+                      {/* Phase 7: Clean Evidence and Expandable Supporting Data */}
                       {!isUser && msg.citations && msg.citations.length > 0 && (
-                        <div className="pt-2.5 border-t border-border mt-3 space-y-1.5">
-                          <span className="text-2xs font-mono font-semibold text-fg-subtle uppercase flex items-center gap-1">
-                            <BookOpen className="h-3 w-3" />
-                            <span>Retrieved Official Evidence ({msg.citations.length})</span>
-                          </span>
+                        <div className="pt-2.5 border-t border-border mt-3 space-y-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedSources((prev) => ({
+                                ...prev,
+                                [idx]: !prev[idx],
+                              }))
+                            }
+                            className="w-full flex items-center justify-between py-1 text-2xs font-mono font-semibold text-fg-subtle hover:text-fg transition-colors"
+                          >
+                            <span className="flex items-center gap-1.5 uppercase">
+                              <BookOpen className="h-3 w-3 text-brand" />
+                              <span>Sources and supporting data ({msg.citations.length})</span>
+                            </span>
+                            <span className="text-2xs text-brand underline font-sans">
+                              {expandedSources[idx] ? "Hide details ▲" : "Show details ▼"}
+                            </span>
+                          </button>
+
+                          {/* Quick Citation Pills */}
                           <div className="flex flex-wrap gap-1.5">
                             {msg.citations.map((cite, cIdx) => (
                               <button
@@ -552,10 +596,82 @@ export function ResearchAssistant({ initialQuestion }: ResearchAssistantProps) {
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-1 border border-border hover:border-brand text-2xs font-mono text-fg-muted hover:text-fg transition-colors"
                               >
                                 <span className="text-brand font-bold">[S{cIdx + 1}]</span>
-                                <span className="truncate max-w-[140px]">{cite.title}</span>
+                                <span className="truncate max-w-[150px]">{cite.title}</span>
                               </button>
                             ))}
                           </div>
+
+                          {/* Expandable Supporting Data Table */}
+                          {expandedSources[idx] && (
+                            <div className="mt-2 rounded border border-border bg-surface-1 p-2.5 space-y-2 overflow-x-auto text-2xs">
+                              <table className="w-full text-left font-mono border-collapse">
+                                <thead>
+                                  <tr className="border-b border-border text-fg-subtle">
+                                    <th className="py-1 px-1.5">ID</th>
+                                    <th className="py-1 px-1.5">Source</th>
+                                    <th className="py-1 px-1.5">Indicator / Topic</th>
+                                    <th className="py-1 px-1.5">Period</th>
+                                    <th className="py-1 px-1.5">Observed Value</th>
+                                    <th className="py-1 px-1.5">Official Link</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {msg.citations.map((cite, cIdx) => {
+                                    const meta = cite.metadata || {};
+                                    const val =
+                                      meta.value ?? meta.latest_value ?? meta.growth_rate ?? "—";
+                                    const unit = meta.unit ? String(meta.unit) : "";
+                                    return (
+                                      <tr
+                                        key={`source-row-${cite.id || cIdx}`}
+                                        className="border-b border-border/50 hover:bg-surface-2 transition-colors cursor-pointer"
+                                        tabIndex={0}
+                                        onClick={() => setActiveCitation(cite)}
+                                        onKeyDown={(e) => {
+                                          if (e.key === "Enter" || e.key === " ") {
+                                            e.preventDefault();
+                                            setActiveCitation(cite);
+                                          }
+                                        }}
+                                      >
+                                        <td className="py-1.5 px-1.5 font-bold text-brand">
+                                          [S{cIdx + 1}]
+                                        </td>
+                                        <td className="py-1.5 px-1.5 text-fg truncate max-w-[130px]">
+                                          {cite.source_name || "Official Government Release"}
+                                        </td>
+                                        <td className="py-1.5 px-1.5 text-fg truncate max-w-[160px]">
+                                          {cite.title}
+                                        </td>
+                                        <td className="py-1.5 px-1.5 tabular-nums text-fg-muted">
+                                          {cite.observation_period || "Latest"}
+                                        </td>
+                                        <td className="py-1.5 px-1.5 tabular-nums text-positive font-semibold">
+                                          {typeof val === "number" ? `${val} ${unit}` : String(val)}
+                                        </td>
+                                        <td className="py-1.5 px-1.5">
+                                          {cite.source_url ? (
+                                            <a
+                                              href={cite.source_url}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              onClick={(e) => e.stopPropagation()}
+                                              className="text-brand hover:underline inline-flex items-center gap-0.5"
+                                            >
+                                              <span>Verify</span>
+                                              <ExternalLink className="h-2.5 w-2.5" />
+                                            </a>
+                                          ) : (
+                                            <span className="text-fg-subtle">Internal</span>
+                                          )}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>

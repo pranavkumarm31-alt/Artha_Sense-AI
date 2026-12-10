@@ -265,6 +265,74 @@ def _json_object(value: Any) -> dict[str, Any]:
     return cast(dict[str, Any], value) if isinstance(value, dict) else {}
 
 
+def get_iip_sector_evidence() -> list[dict[str, Any]]:
+    """Retrieve time-series and growth metrics for major IIP industrial sectors."""
+    sectors = {
+        "mining": ("iip_mining_index", "Mining Sector"),
+        "manufacturing": ("iip_manufacturing_index", "Manufacturing Sector"),
+        "electricity": ("iip_electricity_index", "Electricity Sector"),
+    }
+    evidence_items: list[dict[str, Any]] = []
+    try:
+        with database.connect() as conn:
+            for key, (code, title) in sectors.items():
+                rows = conn.execute(
+                    """
+                    SELECT o.observation_period, o.observation_start, o.value, i.name, i.unit,
+                           ds.name as source_name, ds.url as source_url
+                    FROM economic_observations o
+                    JOIN economic_indicators i ON i.id = o.indicator_id
+                    JOIN data_sources ds ON ds.id = o.source_id
+                    WHERE i.metric_code = %s
+                    ORDER BY o.observation_start DESC LIMIT 14
+                    """,
+                    (code,)
+                ).fetchall()
+                if len(rows) >= 2:
+                    latest = rows[0]
+                    prev = rows[1]
+                    yoy = rows[12] if len(rows) > 12 else None
+                    latest_val = float(latest["value"])
+                    prev_val = float(prev["value"])
+                    mom_pct = round(((latest_val - prev_val) / prev_val) * 100, 2)
+                    yoy_pct = (
+                        round((((latest_val - float(yoy["value"])) / float(yoy["value"])) * 100), 2)
+                        if yoy
+                        else None
+                    )
+                    direction = "accelerating" if mom_pct > 5.0 else ("slowing" if mom_pct < 0 else "steady")
+                    evidence_items.append({
+                        "id": f"sector:{code}:{latest['observation_period']}",
+                        "kind": "analysis",
+                        "title": f"IIP {title} — {latest['observation_period']}",
+                        "content": (
+                            f"In {latest['observation_period']}, the {title} index stood at {latest_val} {latest['unit']}. "
+                            f"Month-over-month change from {prev['observation_period']} ({prev_val}) is {mom_pct:+.2f}%. "
+                            + (f"Year-on-year growth compared to {yoy['observation_period']} ({float(yoy['value'])}) is {yoy_pct:+.2f}%. " if yoy else "")
+                            + f"Performance trend: {direction}."
+                        ),
+                        "source_name": str(latest["source_name"]),
+                        "source_url": str(latest["source_url"]),
+                        "observation_period": str(latest["observation_period"]),
+                        "publication_date": None,
+                        "metadata": {
+                            "indicator_code": code,
+                            "sector": key,
+                            "title": title,
+                            "latest_value": latest_val,
+                            "unit": latest["unit"],
+                            "prev_value": prev_val,
+                            "mom_pct": mom_pct,
+                            "yoy_value": float(yoy["value"]) if yoy else None,
+                            "yoy_pct": yoy_pct,
+                            "direction": direction,
+                        },
+                    })
+    except Exception:
+        pass
+    return evidence_items
+
+
 async def retrieve_evidence(
     query: str,
     *,
@@ -274,13 +342,31 @@ async def retrieve_evidence(
     end: date | None = None,
     limit: int = 8,
 ) -> list[dict[str, Any]]:
-    selected_indicator = indicator_code or infer_indicator(query)
-    structured = database.get_structured_research_evidence(
-        indicator_code=selected_indicator,
-        start=start,
-        end=end,
-    )
     lowered_query = query.lower()
+    selected_indicator = indicator_code or infer_indicator(query)
+
+    economic_terms = (
+        "gdp", "cpi", "wpi", "iip", "inflation", "growth", "gsdp", "rbi", "mospi", "repo",
+        "crr", "slr", "economy", "economic", "recession", "deficit", "fiscal", "monetary",
+        "sector", "industry", "manufacturing", "mining", "electricity", "agriculture",
+        "services", "interest rate", "policy", "currency", "rupee", "inr", "trade", "export",
+        "import", "forecast", "anomaly", "prediction", "market", "sensex", "nifty"
+    )
+    is_economic_query = selected_indicator is not None or any(term in lowered_query for term in economic_terms)
+
+    structured: list[dict[str, Any]] = []
+    if is_economic_query:
+        structured = database.get_structured_research_evidence(
+            indicator_code=selected_indicator,
+            start=start,
+            end=end,
+        )
+
+    # IIP Sector analysis integration
+    if any(term in lowered_query for term in ("mining", "manufacturing", "electricity", "industrial sector", "iip sector", "sectors accelerating", "sectors slowing", "which iip")):
+        sector_evidence = get_iip_sector_evidence()
+        if sector_evidence:
+            structured = [*sector_evidence, *structured]
     if any(term in lowered_query for term in ("correlation", "correlate", "relationship", "related")):
         pairs = [
             ("gdp_real_growth", "iip_growth", True),
@@ -647,6 +733,8 @@ async def retrieve_evidence(
         score = len(query_terms & _tokens(text)) / max(len(query_terms), 1)
         if selected_indicator and item.get("metadata", {}).get("indicator_code") == selected_indicator:
             score += 1.0
+        if "sector:" in str(item.get("id", "")):
+            score += 3.5
         if item.get("metadata", {}).get("is_live_external"):
             score += 2.0
         if "china" in lowered_query and "china" in text.lower():
@@ -656,7 +744,7 @@ async def retrieve_evidence(
 
     # Prioritize items with positive relevance if available
     positive_structured = [pair for pair in structured_scored if pair[0] > 0.0]
-    candidate_structured = positive_structured if positive_structured else structured_scored
+    candidate_structured = positive_structured if positive_structured else (structured_scored if is_economic_query else [])
 
     documents = sorted(document_candidates, key=lambda pair: pair[0], reverse=True)
     evidence: list[dict[str, Any]] = []

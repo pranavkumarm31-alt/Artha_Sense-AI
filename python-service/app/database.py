@@ -1003,17 +1003,23 @@ def get_structured_research_evidence(
             "kind": "observation",
             "title": f"{row['name']} — {row['observation_period']}",
             "content": (
-                f"Observed value: {row['value']} {row['unit']}; type: {row['value_type']}; "
-                f"frequency: {row['frequency']}; base year: {row['base_year'] or 'not specified'}; "
-                f"status: {row['source_status']}; fetched: {row['last_fetched_at']}."
+                f"{row['name']} for {row['observation_period']} is {row['value']} {row['unit']} "
+                f"({row['value_type']} observation published by {row['source_name']})."
             ),
             "source_name": row["source_name"],
             "source_url": row["source_url"],
             "observation_period": row["observation_period"],
             "publication_date": row["publication_date"],
-            "metadata": {"indicator_code": row["metric_code"], "value": float(row["value"]),
-                         "unit": row["unit"], "frequency": row["frequency"],
-                         "source_key": row["source_key"], "last_fetched_at": row["last_fetched_at"].isoformat()},
+            "metadata": {
+                "indicator_code": row["metric_code"],
+                "value": float(row["value"]),
+                "unit": row["unit"],
+                "frequency": row["frequency"],
+                "base_year": row["base_year"] or "not specified",
+                "source_key": row["source_key"],
+                "source_status": row["source_status"],
+                "last_fetched_at": row["last_fetched_at"].isoformat(),
+            },
         })
     for row in forecasts:
         evidence.append({
